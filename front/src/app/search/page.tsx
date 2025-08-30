@@ -1,0 +1,1759 @@
+'use client'
+
+import { useState, useEffect, useRef, useCallback, useReducer } from 'react'
+import { useSearchParams, useRouter } from 'next/navigation'
+import Header from '@/components/Header'
+
+interface Source {
+  id: string
+  name: string
+  logo: string
+  color: string
+  premium: boolean
+  isIcon: boolean
+  fallback?: string
+}
+
+const sources: Source[] = [
+  { id: 'rule34', name: 'rule34.xxx', logo: '/favicons/rule34.ico', color: 'bg-green-600', premium: false, isIcon: true, fallback: '/favicons/rule34.ico' },
+  { id: 'gelbooru', name: 'gelbooru.com', logo: '/favicons/gelbooru-final.ico', color: 'bg-blue-600', premium: false, isIcon: true, fallback: '/favicons/gelbooru.ico' },
+  { id: 'paheal', name: 'rule34.paheal.net', logo: '/favicons/paheal-final.ico', color: 'bg-gray-600', premium: false, isIcon: true, fallback: '/favicons/paheal.ico' },
+  { id: 'danbooru', name: 'danbooru.donmai.us', logo: '/favicons/danbooru-final.ico', color: 'bg-orange-600', premium: false, isIcon: true, fallback: '/favicons/danbooru.ico' },
+  { id: 'e621', name: 'e621.net', logo: '/favicons/e621.ico', color: 'bg-blue-500', premium: false, isIcon: true, fallback: '/favicons/e621.ico' },
+  { id: 'e926', name: 'e926.net', logo: '/favicons/e926.ico', color: 'bg-blue-400', premium: false, isIcon: true, fallback: '/favicons/e926.ico' },
+  { id: 'safebooru', name: 'safebooru.org', logo: '/favicons/safebooru-google.ico', color: 'bg-green-500', premium: false, isIcon: true, fallback: '/favicons/safebooru.ico' },
+  { id: 'tbib', name: 'tbib.org', logo: '/favicons/tbib-google.ico', color: 'bg-gray-500', premium: false, isIcon: true, fallback: '/favicons/tbib.ico' },
+  { id: 'xbooru', name: 'xbooru.com', logo: '/favicons/xbooru-final.ico', color: 'bg-red-600', premium: false, isIcon: true, fallback: '/favicons/xbooru.ico' },
+  { id: 'yande', name: 'yande.re', logo: '/favicons/yande-final.ico', color: 'bg-pink-600', premium: false, isIcon: true, fallback: '/favicons/yande.ico' }
+]
+
+// Filter options constants
+const SORT_OPTIONS = [
+  { id: 'Sort', label: 'Sort', apiValue: 'recent' },
+  { id: 'Score', label: 'Score', apiValue: 'score' },
+  { id: 'Created', label: 'Created', apiValue: 'recent' },
+  { id: 'Random', label: 'Random', apiValue: 'random' }
+] as const
+
+const RATING_OPTIONS = [
+  { id: 'Rating', label: 'Rating', apiValue: null },
+  { id: 'Safe', label: 'Safe', apiValue: 'safe' },
+  { id: 'General', label: 'General', apiValue: 'safe' },
+  { id: 'Sensitive', label: 'Sensitive', apiValue: 'mature' },
+  { id: 'Questionable', label: 'Questionable', apiValue: 'mature' },
+  { id: 'Explicit', label: 'Explicit', apiValue: 'explicit' }
+] as const
+
+const SCORE_OPTIONS = [
+  { id: 'Score', label: 'Score', apiValue: null },
+  { id: '>0', label: '>0', apiValue: '>0' },
+  { id: '>5', label: '>5', apiValue: '>5' },
+  { id: '>10', label: '>10', apiValue: '>10' },
+  { id: '>15', label: '>15', apiValue: '>15' },
+  { id: '>20', label: '>20', apiValue: '>20' },
+  { id: '>25', label: '>25', apiValue: '>25' },
+  { id: '>50', label: '>50', apiValue: '>50' },
+  { id: '>70', label: '>70', apiValue: '>70' },
+  { id: '>100', label: '>100', apiValue: '>100' },
+  { id: '>200', label: '>200', apiValue: '>200' },
+  { id: '>300', label: '>300', apiValue: '>300' },
+  { id: '>500', label: '>500', apiValue: '>500' }
+] as const
+
+// Filter state management with useReducer
+interface FilterState {
+  sort: string
+  rating: string
+  score: string
+}
+
+type FilterAction = 
+  | { type: 'SET_SORT'; payload: string }
+  | { type: 'SET_RATING'; payload: string }
+  | { type: 'SET_SCORE'; payload: string }
+
+const filterReducer = (state: FilterState, action: FilterAction): FilterState => {
+  console.log('🔄 Filter reducer called:', action.type, action.payload)
+  switch (action.type) {
+    case 'SET_SORT':
+      return { ...state, sort: action.payload }
+    case 'SET_RATING':
+      return { ...state, rating: action.payload }
+    case 'SET_SCORE':
+      return { ...state, score: action.payload }
+    default:
+      return state
+  }
+}
+
+interface Post {
+  id: string
+  preview_url: string
+  file_url: string
+  file_ext: string
+  width: number
+  height: number
+  rating: string
+  tags: string[]
+  tag_categories?: {
+    general?: string[]
+    artist?: string[]
+    character?: string[]
+    copyright?: string[]
+    species?: string[]
+    meta?: string[]
+    lore?: string[]
+  }
+}
+
+// Helper function to proxy images that require CORS bypass (like xbooru)
+const getProxiedImageUrl = (imageUrl: string, source: string): string => {
+  // Only proxy xbooru images to bypass CORS (both xbooru.com and img.xbooru.com domains)
+  if (source === 'xbooru' && (imageUrl.includes('xbooru.com') || imageUrl.includes('img.xbooru.com'))) {
+    return `http://localhost:3003/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
+  }
+  return imageUrl
+}
+
+export default function SearchPage() {
+  const searchParams = useSearchParams()
+  const router = useRouter()
+  const query = searchParams.get('q') || ''
+  const sourceParam = searchParams.get('source') || 'e621'
+  
+  // Initialize filters from URL params
+  const sortParam = searchParams.get('sort')
+  const ratingParam = searchParams.get('rating')
+  const scoreParam = searchParams.get('score')
+  
+  const [isMenuOpen, setIsMenuOpen] = useState(false)
+  const [selectedSource, setSelectedSource] = useState(
+    sources.find(s => s.id === sourceParam) || sources[4]
+  )
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false)
+  const [posts, setPosts] = useState<Post[]>([])
+  const [loading, setLoading] = useState(false)
+  const [page, setPage] = useState(1)
+  const [hasMore, setHasMore] = useState(true)
+  const [isSearchModalOpen, setIsSearchModalOpen] = useState(false)
+  const [modalSearchTerm, setModalSearchTerm] = useState('')
+  const [modalTagSuggestions, setModalTagSuggestions] = useState<{tag: string, count: number}[]>([])
+  const [isModalSearching, setIsModalSearching] = useState(false)
+  const [selectedTags, setSelectedTags] = useState<string[]>([])
+  const [showScrollToTop, setShowScrollToTop] = useState(false)
+  
+  // Initialize filters with useReducer
+  const initialFilterState: FilterState = {
+    sort: (() => {
+      if (sortParam === 'score') return 'Score'
+      if (sortParam === 'random') return 'Random'  
+      if (sortParam === 'recent') return 'Created'
+      return 'Sort'
+    })(),
+    rating: (() => {
+      if (ratingParam === 'safe') return 'Safe'
+      if (ratingParam === 'mature') return 'Questionable'
+      if (ratingParam === 'explicit') return 'Explicit'
+      return 'Rating'
+    })(),
+    score: (() => {
+      if (scoreParam && scoreParam.startsWith('>')) return scoreParam
+      return 'Score'
+    })()
+  }
+  
+  const [filters, dispatch] = useReducer(filterReducer, initialFilterState)
+  const [sortDropdownOpen, setSortDropdownOpen] = useState(false)
+  const [ratingDropdownOpen, setRatingDropdownOpen] = useState(false)
+  const [scoreDropdownOpen, setScoreDropdownOpen] = useState(false)
+  
+  // Post action states
+  const [shareDropdownOpen, setShareDropdownOpen] = useState<string | null>(null)
+  const [tagsMenuOpen, setTagsMenuOpen] = useState<string | null>(null)
+  const [tagContextMenu, setTagContextMenu] = useState<{postId: string, tag: string, tagElement: HTMLElement} | null>(null)
+  const [menuPosition, setMenuPosition] = useState<{x: number, y: number} | null>(null)
+  const [showCopyToast, setShowCopyToast] = useState(false)
+  const [showArtistCopyToast, setShowArtistCopyToast] = useState(false)
+  const [hasInitialLoad, setHasInitialLoad] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
+  const observer = useRef<IntersectionObserver>()
+  const dropdownRef = useRef<HTMLDivElement>(null)
+  const tagsContainerRef = useRef<HTMLDivElement>(null)
+
+  // Prevent body scrolling when menu or modal is open
+  useEffect(() => {
+    if (isMenuOpen || isSearchModalOpen) {
+      document.body.style.overflow = 'hidden'
+    } else {
+      document.body.style.overflow = 'unset'
+    }
+
+    return () => {
+      document.body.style.overflow = 'unset'
+    }
+  }, [isMenuOpen, isSearchModalOpen])
+
+  // Track filter state changes
+  useEffect(() => {
+    console.log('🎯 Filter state changed:', filters)
+  }, [filters])
+
+  // Close dropdown when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      const target = event.target as Node
+      
+      // Close source dropdown if clicking outside
+      if (dropdownRef.current && !dropdownRef.current.contains(target)) {
+        setIsDropdownOpen(false)
+      }
+      
+      // Only close filter dropdowns if clicking outside modal or outside specific dropdown areas
+      // Don't close if clicking inside the modal or inside share/tags dropdowns or tag context menu
+      const isInsideModal = target && (target as Element).closest('.fixed.inset-y-0.right-0.z-50')
+      const isInsideShareDropdown = target && (target as Element).closest('.absolute.bottom-full.left-0')
+      const isInsideTagsMenu = target && (target as Element).closest('.absolute.bottom-full.right-0')
+      const isInsideTagContextMenu = target && (target as Element).closest('.tag-context-menu')
+      
+      if (!isInsideModal && !isInsideShareDropdown && !isInsideTagsMenu && !isInsideTagContextMenu) {
+        setSortDropdownOpen(false)
+        setRatingDropdownOpen(false)
+        setScoreDropdownOpen(false)
+        setShareDropdownOpen(null)
+        setTagsMenuOpen(null)
+        setTagContextMenu(null)
+        setMenuPosition(null)
+      }
+    }
+
+    document.addEventListener('mousedown', handleClickOutside)
+    return () => document.removeEventListener('mousedown', handleClickOutside)
+  }, [])
+
+  // Close menu on scroll
+  useEffect(() => {
+    const handleScroll = () => {
+      if (tagContextMenu) {
+        setTagContextMenu(null)
+        setMenuPosition(null)
+      }
+    }
+
+    if (tagContextMenu) {
+      // Set initial position
+      const rect = tagContextMenu.tagElement.getBoundingClientRect()
+      setMenuPosition({
+        x: rect.left + rect.width / 2 - 80,
+        y: rect.top - 10
+      })
+
+      // Close menu on window scroll
+      window.addEventListener('scroll', handleScroll, { passive: true })
+      
+      // Close menu on tags container scroll
+      if (tagsContainerRef.current) {
+        tagsContainerRef.current.addEventListener('scroll', handleScroll, { passive: true })
+      }
+      
+      return () => {
+        window.removeEventListener('scroll', handleScroll)
+        if (tagsContainerRef.current) {
+          tagsContainerRef.current.removeEventListener('scroll', handleScroll)
+        }
+      }
+    }
+  }, [tagContextMenu])
+
+  // Handle scroll to top button visibility
+  useEffect(() => {
+    const handleScroll = () => {
+      setShowScrollToTop(window.scrollY > 600) // Show button after scrolling 600px
+    }
+
+    window.addEventListener('scroll', handleScroll, { passive: true })
+    return () => window.removeEventListener('scroll', handleScroll)
+  }, [])
+
+  // Scroll to top function
+  const scrollToTop = () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  // Sync selectedSource with URL params (for browser back/forward navigation)
+  useEffect(() => {
+    const urlSource = searchParams.get('source') || 'e621'
+    const foundSource = sources.find(s => s.id === urlSource)
+    if (foundSource && foundSource.id !== selectedSource.id) {
+      setSelectedSource(foundSource)
+    }
+  }, [searchParams, selectedSource.id, sources])
+
+  // Load posts
+  const loadPosts = useCallback(async (pageNum: number, reset: boolean = false) => {
+    if (loading || !query) return
+
+    setLoading(true)
+    setErrorMessage('') // Clear previous errors
+    try {
+      // Build API URL with filters
+      const params = new URLSearchParams({
+        tags: query,
+        limit: '20',
+        page: pageNum.toString()
+      })
+
+      // Add sort filter
+      const sortOption = SORT_OPTIONS.find(opt => opt.id === filters.sort)
+      if (sortOption && sortOption.apiValue) {
+        params.append('sort', sortOption.apiValue)
+      }
+
+      // Add rating filter
+      const ratingOption = RATING_OPTIONS.find(opt => opt.id === filters.rating)
+      if (ratingOption && ratingOption.apiValue) {
+        params.append('rating', ratingOption.apiValue)
+      }
+
+      // Add score filter
+      const scoreOption = SCORE_OPTIONS.find(opt => opt.id === filters.score)
+      if (scoreOption && scoreOption.apiValue) {
+        params.append('quality', scoreOption.apiValue)
+      }
+
+      const finalUrl = `http://localhost:3003/api/gallery/${selectedSource.id}/feed?${params.toString()}`
+      console.log('🌐 Making fetch request to:', finalUrl)
+      console.log('📋 Current filter states:', {
+        filters,
+        foundSortOption: SORT_OPTIONS.find(opt => opt.id === filters.sort),
+        foundRatingOption: RATING_OPTIONS.find(opt => opt.id === filters.rating),
+        foundScoreOption: SCORE_OPTIONS.find(opt => opt.id === filters.score)
+      })
+      
+      const response = await fetch(finalUrl)
+      
+      if (response.ok) {
+        const data = await response.json()
+        if (data.success && data.data) {
+          const newPosts = data.data.map((item: any) => {
+            // Get file URL for extension detection
+            const fileUrl = item.originalUrl || item.file_url || item.showcaseUrl || item.sample_url || item.large_file_url
+            
+            // Extract extension from URL if backend doesn't provide it correctly
+            let fileExt = (item.format || item.file_ext || 'jpg').toLowerCase().replace('.', '')
+            if (fileUrl && (fileExt === 'jpg' || fileExt === 'jpeg' || !fileExt)) {
+              const urlExt = fileUrl.split('.').pop()?.toLowerCase()
+              if (urlExt && ['mp4', 'webm', 'gif', 'png', 'jpg', 'jpeg'].includes(urlExt)) {
+                fileExt = urlExt
+              }
+            }
+            
+            // For videos, try to get a proper thumbnail/preview, not the video file itself
+            let previewUrl = item.previewUrl || item.preview_url
+            if (!previewUrl || previewUrl === fileUrl) {
+              // If no separate preview, use file URL (will handle in render logic)
+              previewUrl = fileUrl
+            }
+            
+            const post = {
+              id: item.id || Math.random().toString(),
+              preview_url: previewUrl,
+              file_url: fileUrl,
+              file_ext: fileExt,
+              width: item.dimensions?.width || item.width || 720,
+              height: item.dimensions?.height || item.height || 400,
+              rating: item.rating || 'general',
+              tags: item.tags || [],
+              tag_categories: item.tag_categories // Include tag categories from backend
+            }
+            
+            return post
+          })
+
+          if (reset) {
+            setPosts(newPosts)
+          } else {
+            setPosts(prev => [...prev, ...newPosts])
+          }
+
+          // Continue if we got any posts, only stop if we get 0 posts
+          setHasMore(newPosts.length > 0)
+        } else {
+          setHasMore(false)
+        }
+      } else {
+        setHasMore(false)
+      }
+    } catch (error) {
+      console.error('Error loading posts:', error)
+      if (error instanceof Error) {
+        if (error.message.includes('fetch')) {
+          setErrorMessage('Error de conexión. Verifica tu conexión a internet y intenta nuevamente.')
+        } else {
+          setErrorMessage(`Error al cargar contenido desde ${selectedSource.name}. Intenta con otra fuente o más tarde.`)
+        }
+      } else {
+        setErrorMessage('Ocurrió un error inesperado. Intenta nuevamente.')
+      }
+      setHasMore(false)
+    } finally {
+      setLoading(false)
+    }
+  }, [query, selectedSource.id, loading, filters])
+
+  // Update filters when URL params change (only if params exist)
+  useEffect(() => {
+    if (sortParam) {
+      if (sortParam === 'score') dispatch({ type: 'SET_SORT', payload: 'Score' })
+      if (sortParam === 'random') dispatch({ type: 'SET_SORT', payload: 'Random' })
+      if (sortParam === 'recent') dispatch({ type: 'SET_SORT', payload: 'Created' })
+    }
+
+    if (ratingParam) {
+      if (ratingParam === 'safe') dispatch({ type: 'SET_RATING', payload: 'Safe' })
+      if (ratingParam === 'mature') dispatch({ type: 'SET_RATING', payload: 'Questionable' })
+      if (ratingParam === 'explicit') dispatch({ type: 'SET_RATING', payload: 'Explicit' })
+    }
+
+    if (scoreParam && scoreParam.startsWith('>')) {
+      dispatch({ type: 'SET_SCORE', payload: scoreParam })
+    }
+  }, [sortParam, ratingParam, scoreParam])
+
+  // Initial load and source change
+  useEffect(() => {
+    if (query) {
+      setPosts([])
+      setPage(1)
+      setHasMore(true)
+      loadPosts(1, true)
+      // Set initial tags from current query
+      setSelectedTags(query.split(' ').filter(tag => tag.trim()))
+    }
+  }, [query, selectedSource.id])
+
+  // Modal search functionality 
+  useEffect(() => {
+    const fetchModalTagSuggestions = async () => {
+      if (modalSearchTerm.length >= 2) {
+        setIsModalSearching(true)
+        
+        try {
+          const response = await fetch(`http://localhost:3003/api/discovery/autocomplete/${selectedSource.id}?prefix=${encodeURIComponent(modalSearchTerm)}&limit=8`)
+          if (response.ok) {
+            const data = await response.json()
+            if (data.success && data.data && data.data.length > 0) {
+              const suggestions = data.data.map((item: any) => ({
+                tag: item.name,
+                count: item.contentStats.totalContent || 0
+              }))
+              setModalTagSuggestions(suggestions)
+              setIsModalSearching(false)
+            } else {
+              setModalTagSuggestions([])
+              setIsModalSearching(false)
+            }
+          } else {
+            setModalTagSuggestions([])
+            setIsModalSearching(false)
+          }
+        } catch (error) {
+          console.error('Error fetching modal tag suggestions:', error)
+          setModalTagSuggestions([])
+          setIsModalSearching(false)
+        }
+      } else {
+        setModalTagSuggestions([])
+        setIsModalSearching(false)
+      }
+    }
+
+    const debounceTimer = setTimeout(fetchModalTagSuggestions, 300)
+    return () => clearTimeout(debounceTimer)
+  }, [modalSearchTerm, selectedSource.id])
+
+  // Add tag to selected tags
+  const addTag = (tag: string) => {
+    if (!selectedTags.includes(tag)) {
+      setSelectedTags([...selectedTags, tag])
+    }
+    setModalSearchTerm('')
+    setModalTagSuggestions([])
+  }
+
+  // Remove tag from selected tags
+  const removeTag = (tagToRemove: string) => {
+    setSelectedTags(selectedTags.filter(tag => tag !== tagToRemove))
+  }
+
+  // Execute search with selected tags
+  const executeModalSearch = () => {
+    console.log('🚀 SEARCH BUTTON CLICKED!')
+    console.log('🏷️ Selected tags:', selectedTags)
+    console.log('🎛️ Filter states:', filters)
+    
+    setIsSearchModalOpen(false)
+    if (selectedTags.length > 0) {
+      const searchQuery = selectedTags.join(' ')
+      const params = new URLSearchParams({
+        q: searchQuery,
+        source: selectedSource.id
+      })
+
+      // Add filter parameters if they're not default values
+      if (filters.sort !== 'Sort') {
+        const sortOption = SORT_OPTIONS.find(opt => opt.id === filters.sort)
+        if (sortOption?.apiValue) {
+          params.append('sort', sortOption.apiValue)
+        }
+      }
+
+      if (filters.rating !== 'Rating') {
+        const ratingOption = RATING_OPTIONS.find(opt => opt.id === filters.rating)
+        if (ratingOption?.apiValue) {
+          params.append('rating', ratingOption.apiValue)
+        }
+      }
+
+      if (filters.score !== 'Score') {
+        const scoreOption = SCORE_OPTIONS.find(opt => opt.id === filters.score)
+        if (scoreOption?.apiValue) {
+          params.append('score', scoreOption.apiValue)
+        }
+      }
+
+      router.push(`/search?${params.toString()}`)
+    } else {
+      // If no tags selected, redirect to home page
+      router.push('/')
+    }
+  }
+
+  // Infinite scroll
+  const lastPostElementRef = useCallback((node: HTMLDivElement) => {
+    if (loading) return
+    if (observer.current) observer.current.disconnect()
+    observer.current = new IntersectionObserver(entries => {
+      if (entries[0].isIntersecting && hasMore) {
+        setPage(prevPage => {
+          const nextPage = prevPage + 1
+          loadPosts(nextPage)
+          return nextPage
+        })
+      }
+    })
+    if (node) observer.current.observe(node)
+  }, [loading, hasMore, loadPosts])
+
+  // Auto-reload posts when filters change (but not on initial load)
+  useEffect(() => {
+    if (query && hasInitialLoad) {
+      console.log('🔄 Auto-reloading posts with new filters:', filters)
+      setPosts([])
+      setPage(1)
+      setHasMore(true)
+      loadPosts(1, true)
+    }
+  }, [filters])
+  
+  // Mark initial load as complete
+  useEffect(() => {
+    if (posts.length > 0 && !hasInitialLoad) {
+      setHasInitialLoad(true)
+    }
+  }, [posts.length, hasInitialLoad])
+
+  // Calculate post height based on aspect ratio
+  const calculateHeight = (originalWidth: number, originalHeight: number) => {
+    const targetWidth = 720
+    return Math.round((originalHeight * targetWidth) / originalWidth)
+  }
+
+  // Post action functions
+  const handleBookmark = (post: Post) => {
+    // TODO: Implement bookmark functionality
+    console.log('🔖 Bookmark post:', post.id)
+  }
+
+  const handleDownload = async (post: Post) => {
+    try {
+      // Use backend proxy to bypass CORS
+      const filename = 'post_' + post.id + '.' + (post.file_ext || 'jpg')
+      const downloadUrl = `/api/gallery/download?url=${encodeURIComponent(post.file_url)}&filename=${encodeURIComponent(filename)}`
+      
+      // Create invisible link and trigger download
+      const a = document.createElement('a')
+      a.href = downloadUrl
+      a.download = filename
+      a.style.display = 'none'
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      
+      console.log('📥 Download started for:', post.id)
+    } catch (error) {
+      console.error('❌ Error downloading post:', error)
+    }
+  }
+
+  const handleCopyLink = (post: Post) => {
+    navigator.clipboard.writeText(post.file_url)
+    
+    // Show toast notification
+    setShowCopyToast(true)
+    
+    // Hide toast after 2 seconds
+    setTimeout(() => {
+      setShowCopyToast(false)
+    }, 2000)
+    
+    console.log('🔗 Link copied:', post.file_url)
+  }
+
+  const handleShare = (platform: string, post: Post) => {
+    const url = encodeURIComponent(post.file_url)
+    const text = encodeURIComponent('Check out this post! #post' + post.id)
+    
+    const shareUrls = {
+      facebook: 'https://www.facebook.com/sharer/sharer.php?u=' + url,
+      twitter: 'https://twitter.com/intent/tweet?url=' + url + '&text=' + text,
+      discord: 'https://discord.com/channels/@me'
+    }
+
+    if (platform === 'discord') {
+      navigator.clipboard.writeText(post.file_url)
+      console.log('🎮 Link copied for Discord:', post.file_url)
+    } else {
+      window.open(shareUrls[platform as keyof typeof shareUrls], '_blank', 'width=600,height=400')
+    }
+    
+    setShareDropdownOpen(null)
+  }
+
+  // Tag context menu handlers
+  const handleTagClick = (event: React.MouseEvent, postId: string, tag: string) => {
+    event.preventDefault()
+    event.stopPropagation()
+    
+    setTagContextMenu({
+      postId,
+      tag,
+      tagElement: event.currentTarget as HTMLElement
+    })
+  }
+
+  const handleTagAction = (action: 'add' | 'new' | 'remove', tag: string) => {
+    const currentTags = query.split(' ').filter(Boolean)
+    
+    if (action === 'add') {
+      // Add to current search (no auto-search)
+      if (!currentTags.includes(tag)) {
+        const newQuery = [...currentTags, tag].join(' ')
+        const params = new URLSearchParams(searchParams.toString())
+        params.set('q', newQuery)
+        router.replace(`/search?${params.toString()}`)
+      }
+    } else if (action === 'new') {
+      // Start new search (auto-search immediately)
+      const params = new URLSearchParams()
+      params.set('q', tag)
+      params.set('source', selectedSource.id)
+      router.push(`/search?${params.toString()}`)
+    } else if (action === 'remove') {
+      // Remove from current search (no auto-search)
+      if (currentTags.includes(tag)) {
+        const newQuery = currentTags.filter(t => t !== tag).join(' ')
+        const params = new URLSearchParams(searchParams.toString())
+        if (newQuery) {
+          params.set('q', newQuery)
+        } else {
+          params.delete('q')
+        }
+        router.replace(`/search?${params.toString()}`)
+      }
+    }
+    
+    setTagContextMenu(null)
+    setTagsMenuOpen(null)
+    setMenuPosition(null)
+  }
+
+  const isTagInCurrentSearch = (tag: string) => {
+    const currentTags = query.split(' ').filter(Boolean)
+    return currentTags.includes(tag)
+  }
+
+  const handleCopyArtists = (artists: string[]) => {
+    const artistsText = artists.join(', ')
+    navigator.clipboard.writeText(artistsText)
+    
+    setShowArtistCopyToast(true)
+    setTimeout(() => {
+      setShowArtistCopyToast(false)
+    }, 2000)
+    
+    console.log('🎨 Artists copied:', artistsText)
+  }
+
+  return (
+    <main className="min-h-screen bg-gradient-to-b from-dark-bg to-dark-accent text-text-primary relative">
+      <Header isMenuOpen={isMenuOpen} setIsMenuOpen={setIsMenuOpen} />
+      
+      {/* Overlay to block interaction and close sidebar when clicked */}
+      {isMenuOpen && (
+        <div 
+          className="fixed inset-0 z-40 bg-black/20"
+          onClick={() => setIsMenuOpen(false)}
+        />
+      )}
+
+      {/* Sidebar Menu */}
+      {isMenuOpen && (
+        <div className="fixed inset-y-0 left-0 z-50 w-80 bg-dark-bg/95 backdrop-blur-lg animate-gradient-y">
+          <div className="h-full flex flex-col">
+            {/* Menu Header */}
+            <div className="flex flex-col items-center pt-12 pb-8">
+              {/* Close Button */}
+              <div className="absolute top-6 right-6">
+                <button
+                  onClick={() => setIsMenuOpen(false)}
+                  className="w-10 h-10 flex items-center justify-center hover:bg-dark-hover transition-all duration-200 group"
+                >
+                  <svg className="w-6 h-6 text-text-primary group-hover:text-brand-blue transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+
+              {/* Logo */}
+              <div className="mb-4">
+                <a href="/" className="block">
+                  <img src="/mommy.png" alt="Mommy's Place Logo" className="w-16 h-16 object-contain cursor-pointer hover:opacity-80 transition-opacity" />
+                </a>
+              </div>
+
+              {/* App Title */}
+              <h1 className="text-2xl font-semibold text-text-primary">Mommy's Place</h1>
+            </div>
+
+            {/* Menu Items */}
+            <nav className="flex-1 px-6">
+              <div className="space-y-2">
+                {/* Home */}
+                <a href="/" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                  </svg>
+                  Home
+                </a>
+
+                {/* Other sites */}
+                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 01 9-9" />
+                  </svg>
+                  Other sites
+                </a>
+
+                {/* Install App */}
+                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                  </svg>
+                  Install App
+                </a>
+
+                {/* F.A.Q. */}
+                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  F.A.Q.
+                </a>
+
+                {/* Blog */}
+                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
+                  </svg>
+                  Blog
+                </a>
+
+                {/* Legal */}
+                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+                  </svg>
+                  Legal
+                </a>
+
+                {/* Settings */}
+                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                  </svg>
+                  Settings
+                </a>
+
+                {/* Premium */}
+                <a href="#" className="flex items-center px-4 py-3 text-brand-blue hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                  <svg className="w-5 h-5 mr-4 text-brand-blue" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M5 16L3 14l5.5-5.5L12 12l4.5-4.5L22 9l-6.99 7L12 19l-7-3z"/>
+                  </svg>
+                  Premium
+                </a>
+              </div>
+            </nav>
+
+            {/* Social Footer */}
+            <div className="px-6 pb-8">
+              <div className="flex justify-center space-x-12">
+                <a href="#" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
+                  <svg className="w-8 h-8 mb-2" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M23.953 4.57a10 10 0 01-2.825.775 4.958 4.958 0 002.163-2.723c-.951.555-2.005.959-3.127 1.184a4.92 4.92 0 00-8.384 4.482C7.69 8.095 4.067 6.13 1.64 3.162a4.822 4.822 0 00-.666 2.475c0 1.71.87 3.213 2.188 4.096a4.904 4.904 0 01-2.228-.616v.06a4.923 4.923 0 003.946 4.827 4.996 4.996 0 01-2.212.085 4.936 4.936 0 004.604 3.417 9.867 9.867 0 01-6.102 2.105c-.39 0-.779-.023-1.17-.067a13.995 13.995 0 007.557 2.209c9.053 0 13.998-7.496 13.998-13.985 0-.21 0-.42-.015-.63A9.935 9.935 0 0024 4.59z"/>
+                  </svg>
+                  <span className="text-sm">Twitter</span>
+                </a>
+
+                <a href="#" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
+                  <svg className="w-8 h-8 mb-2" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419-.0190 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9460 2.4189-2.1568 2.4189Z"/>
+                  </svg>
+                  <span className="text-sm">Discord</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      
+      {/* Content with blur effect when menu or modal is open */}
+      <div className={`transition-all duration-500 ease-in-out ${
+        isMenuOpen ? 'blur-sm ml-80 pointer-events-none select-none' : ''
+      } ${
+        isSearchModalOpen ? 'blur-sm pointer-events-none select-none' : ''
+      }`}>
+        {/* Header Section */}
+        <div className="flex justify-center pt-8 pb-6">
+          <div className="w-[720px]">
+            {/* Logo Icon */}
+            <div className="flex justify-center mb-6">
+              <a href="/" className="block">
+                <img src="/mommy.png" alt="Mommy's Place Logo" className="w-12 h-12 object-contain cursor-pointer hover:opacity-80 transition-opacity" />
+              </a>
+            </div>
+
+            {/* Source Selector and Search Icon Row */}
+            <div className="flex justify-between items-center mb-8">
+              {/* Source Selector */}
+              <div ref={dropdownRef} className="relative w-[200px]">
+              <button
+                onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+                className="w-full h-[44px] bg-dark-card border border-dark-hover px-4 pr-12 text-text-primary font-light focus:outline-none focus:ring-2 focus:ring-brand-blue/50 focus:border-brand-blue/50 transition-all duration-200 hover:bg-dark-hover flex items-center gap-3 relative"
+              >
+                {selectedSource.isIcon ? (
+                  <img 
+                    src={selectedSource.logo} 
+                    alt={selectedSource.name}
+                    className="w-4 h-4 object-contain"
+                    onError={(e) => {
+                      const target = e.target as HTMLImageElement;
+                      const currentSrc = target.src;
+                      
+                      // Try fallback favicon first
+                      if (selectedSource.fallback && !currentSrc.includes(selectedSource.fallback) && selectedSource.fallback !== selectedSource.logo) {
+                        target.src = selectedSource.fallback;
+                        return;
+                      }
+                      
+                      // If fallback also fails, show text
+                      target.style.display = 'none';
+                      const parent = target.parentElement;
+                      if (parent) {
+                        parent.innerHTML = '';
+                        const span = document.createElement('span');
+                        span.className = 'text-xs font-bold text-text-primary w-4 h-4 flex items-center justify-center';
+                        span.textContent = selectedSource.id.slice(0,2).toUpperCase();
+                        parent.appendChild(span);
+                      }
+                    }}
+                  />
+                ) : (
+                  <span className="text-xs font-bold text-text-primary">
+                    {selectedSource.logo}
+                  </span>
+                )}
+                <span className="text-sm">{selectedSource.name}</span>
+                <div className="absolute right-3 top-1/2 transform -translate-y-1/2 pointer-events-none">
+                  <svg className="w-4 h-4 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                  </svg>
+                </div>
+              </button>
+
+              {/* Dropdown Menu */}
+              {isDropdownOpen && (
+                <div className="absolute top-full left-0 w-full bg-dark-card border border-dark-hover z-50 max-h-80 overflow-y-auto">
+                  <div className="py-2">
+                    {sources.map((source) => (
+                      <button
+                        key={source.id}
+                        onClick={() => {
+                          setSelectedSource(source)
+                          setIsDropdownOpen(false)
+                          
+                          // Update URL with new source and reset posts
+                          const params = new URLSearchParams(searchParams.toString())
+                          params.set('source', source.id)
+                          
+                          // Reset page and posts when source changes
+                          setPage(1)
+                          setPosts([])
+                          setHasMore(true)
+                          
+                          router.replace(`/search?${params.toString()}`)
+                        }}
+                        className={`w-full px-4 py-3 flex items-center gap-3 hover:bg-dark-hover transition-all duration-200 ${
+                          selectedSource.id === source.id ? 'bg-dark-hover' : ''
+                        }`}
+                      >
+                        <div className={`w-6 h-6 ${source.color} flex items-center justify-center text-xs font-bold text-white p-1`}>
+                          {source.isIcon ? (
+                            <img 
+                              src={source.logo} 
+                              alt={source.name}
+                              className="w-full h-full object-contain"
+                              onError={(e) => {
+                                const target = e.target as HTMLImageElement;
+                                const currentSrc = target.src;
+                                
+                                // Try fallback favicon first
+                                if (source.fallback && !currentSrc.includes(source.fallback) && source.fallback !== source.logo) {
+                                  target.src = source.fallback;
+                                  return;
+                                }
+                                
+                                // If fallback also fails, show text
+                                target.style.display = 'none';
+                                const parent = target.parentElement;
+                                if (parent) {
+                                  parent.innerHTML = '';
+                                  const span = document.createElement('span');
+                                  span.className = 'text-xs font-bold text-white';
+                                  span.textContent = source.id.slice(0,2).toUpperCase();
+                                  parent.appendChild(span);
+                                }
+                              }}
+                            />
+                          ) : (
+                            source.logo
+                          )}
+                        </div>
+                        <span className="text-text-primary text-sm font-light flex-1 text-left">
+                          {source.name}
+                        </span>
+                        {source.premium && (
+                          <span className="bg-brand-purple px-2 py-1 text-xs font-medium text-white">
+                            Premium
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Search Icon */}
+            <button
+              onClick={() => setIsSearchModalOpen(true)}
+              className="p-2 hover:bg-white/10 transition-all duration-200 rounded-full group"
+            >
+              <svg className="w-6 h-6 text-white group-hover:text-brand-blue transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+            </button>
+          </div>
+
+            {/* Title */}
+            <div className="w-full text-left mb-8">
+              <h1 className="text-3xl font-medium mb-2 text-text-primary">Posts</h1>
+              <p className="text-text-muted text-lg font-light">{query}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Posts Grid */}
+        <div className="flex justify-center">
+          <div className="w-[720px] space-y-6 px-4 pb-8">
+            {posts.map((post, index) => {
+              const fileExt = (post.file_ext || '').toLowerCase()
+              const isVideo = ['mp4', 'webm', 'mov', 'avi', 'mkv'].includes(fileExt)
+              const isGif = fileExt === 'gif'
+              const height = calculateHeight(post.width, post.height)
+              
+              return (
+                <div 
+                  key={`${post.id}-${index}`}
+                  ref={index === posts.length - 1 ? lastPostElementRef : null}
+                  className="bg-dark-card border border-dark-hover overflow-hidden hover:border-brand-blue/50 transition-all duration-200"
+                  style={{ width: '720px' }}
+                >
+                  {/* Post Media */}
+                  <div className="relative" style={{ height: `${height}px` }}>
+                  {isVideo ? (
+                    <video
+                      className="w-full h-full object-cover"
+                      controls
+                      preload="metadata"
+                      poster={post.preview_url !== post.file_url ? getProxiedImageUrl(post.preview_url, post.source) : undefined}
+                      onError={(e) => {
+                        const target = e.target as HTMLVideoElement;
+                        target.style.display = 'none';
+                        const parent = target.parentElement;
+                        if (parent) {
+                          parent.innerHTML = `<div class="w-full h-full bg-dark-hover flex items-center justify-center text-text-muted">
+                            <div class="text-center">
+                              <svg class="w-12 h-12 mx-auto mb-2 text-text-muted" fill="currentColor" viewBox="0 0 24 24">
+                                <path d="M8 5v14l11-7z"/>
+                              </svg>
+                              <p>Video no disponible</p>
+                              <p class="text-xs mt-1">${fileExt.toUpperCase()}</p>
+                            </div>
+                          </div>`;
+                        }
+                      }}
+                    >
+                      <source 
+                        src={getProxiedImageUrl(post.file_url, post.source)} 
+                        type={`video/${fileExt === 'mov' ? 'quicktime' : fileExt}`} 
+                      />
+                      Your browser does not support the video tag.
+                    </video>
+                  ) : (
+                    <img
+                      src={getProxiedImageUrl(post.file_url || post.preview_url, post.source)}
+                      alt={`Post ${post.id}`}
+                      className={`w-full h-full object-cover ${isGif ? 'gif-content' : ''}`}
+                      loading="lazy"
+                      onError={(e) => {
+                        const target = e.target as HTMLImageElement;
+                        target.src = `data:image/svg+xml;base64,${btoa(`
+                          <svg width="720" height="400" viewBox="0 0 720 400" fill="none" xmlns="http://www.w3.org/2000/svg">
+                            <rect width="720" height="400" fill="#333"/>
+                            <circle cx="360" cy="180" r="30" fill="#555"/>
+                            <path d="M345 170 L375 170 M345 180 L375 180 M360 190 L360 210" stroke="#888" stroke-width="2"/>
+                            <text x="360" y="240" text-anchor="middle" fill="#999" font-size="14">
+                              ${isGif ? 'GIF' : 'Image'} Not Available
+                            </text>
+                            <text x="360" y="260" text-anchor="middle" fill="#666" font-size="12">
+                              ${fileExt.toUpperCase()} · ${post.width}x${post.height}
+                            </text>
+                          </svg>
+                        `)}`;
+                      }}
+                    />
+                  )}
+                  </div>
+
+                  {/* Post Action Buttons - Matching imagen12 design */}
+                  <div className="flex items-center justify-between px-3 py-2 bg-black/90 border-t border-gray-800">
+                    <div className="flex items-center gap-1">
+                      {/* Bookmark Button */}
+                      <button
+                        onClick={() => handleBookmark(post)}
+                        className="p-2 hover:bg-gray-800 transition-colors group"
+                        title="Bookmark"
+                      >
+                        <svg className="w-4 h-4 text-gray-300 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <rect x="3" y="3" width="18" height="18" rx="2" ry="2" strokeWidth={2}/>
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 11l3 3 8-8" />
+                        </svg>
+                      </button>
+
+                      {/* Download Button */}
+                      <button
+                        onClick={() => handleDownload(post)}
+                        className="p-2 hover:bg-gray-800 transition-colors group"
+                        title="Download"
+                      >
+                        <svg className="w-4 h-4 text-gray-300 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 10l5 5 5-5" />
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15V3" />
+                        </svg>
+                      </button>
+
+                      {/* Copy Link Button */}
+                      <button
+                        onClick={() => handleCopyLink(post)}
+                        className="p-2 hover:bg-gray-800 transition-colors group"
+                        title="Copy Link"
+                      >
+                        <svg className="w-4 h-4 text-gray-300 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+                        </svg>
+                      </button>
+
+                      {/* Share Button */}
+                      <div className="relative">
+                        <button
+                          onClick={() => setShareDropdownOpen(shareDropdownOpen === post.id ? null : post.id)}
+                          className="p-2 hover:bg-gray-800 transition-colors group"
+                          title="Share"
+                        >
+                          <svg className="w-4 h-4 text-gray-300 group-hover:text-white transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.367 2.684 3 3 0 00-5.367-2.684z" />
+                          </svg>
+                        </button>
+
+                        {shareDropdownOpen === post.id && (
+                          <div className="absolute bottom-full left-0 mb-2 bg-black/90 border border-gray-700 rounded shadow-lg z-50 min-w-[140px]">
+                            <button
+                              onClick={() => handleShare('facebook', post)}
+                              className="w-full px-3 py-2 text-left hover:bg-gray-800 transition-colors text-gray-300 hover:text-white text-sm flex items-center gap-2"
+                            >
+                              <svg className="w-3 h-3 text-blue-500" fill="currentColor" viewBox="0 0 24 24">
+                                <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/>
+                              </svg>
+                              Facebook
+                            </button>
+                            <button
+                              onClick={() => handleShare('twitter', post)}
+                              className="w-full px-3 py-2 text-left hover:bg-gray-800 transition-colors text-gray-300 hover:text-white text-sm flex items-center gap-2"
+                            >
+                              <svg className="w-3 h-3 text-sky-400" fill="currentColor" viewBox="0 0 24 24">
+                                <path d="M23.953 4.57a10 10 0 01-2.825.775 4.958 4.958 0 002.163-2.723c-.951.555-2.005.959-3.127 1.184a4.92 4.92 0 00-8.384 4.482C7.69 8.095 4.067 6.13 1.64 3.162a4.822 4.822 0 00-.666 2.475c0 1.71.87 3.213 2.188 4.096a4.904 4.904 0 01-2.228-.616v.06a4.923 4.923 0 003.946 4.827 4.996 4.996 0 01-2.212.085 4.936 4.936 0 004.604 3.417 9.867 9.867 0 01-6.102 2.105c-.39 0-.779-.023-1.17-.067a13.995 13.995 0 007.557 2.209c9.053 0 13.998-7.496 13.998-13.985 0-.21 0-.42-.015-.63A9.935 9.935 0 0024 4.59z"/>
+                              </svg>
+                              Twitter
+                            </button>
+                            <button
+                              onClick={() => handleShare('discord', post)}
+                              className="w-full px-3 py-2 text-left hover:bg-gray-800 transition-colors text-gray-300 hover:text-white text-sm flex items-center gap-2"
+                            >
+                              <svg className="w-3 h-3 text-indigo-400" fill="currentColor" viewBox="0 0 24 24">
+                                <path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.9616-.6067 3.9502-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419-.0190 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9460 2.4189-2.1569 2.4189Z"/>
+                              </svg>
+                              Discord
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Tags Button - Right side */}
+                    <div className="relative">
+                      <button
+                        onClick={() => setTagsMenuOpen(tagsMenuOpen === post.id ? null : post.id)}
+                        className="px-2 py-1 hover:bg-gray-800 text-gray-300 hover:text-white text-sm transition-colors flex items-center gap-1"
+                        title="View Tags"
+                      >
+                        <span>Tags</span>
+                        <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                        </svg>
+                      </button>
+
+{tagsMenuOpen === post.id && (
+                        <div ref={tagsContainerRef} className="absolute bottom-full right-0 mb-2 bg-black/95 backdrop-blur-md border border-gray-700 rounded-lg shadow-xl z-50 min-w-[400px] max-w-[500px] p-4 max-h-[500px] overflow-y-auto">
+                          {/* Show categorized tags if available (E621, Danbooru) */}
+                          {post.tag_categories ? (
+                            <>
+                              {/* Artist Section */}
+                              {post.tag_categories.artist && post.tag_categories.artist.length > 0 && (
+                                <div className="mb-4">
+                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center justify-between">
+                                    <div className="flex items-center gap-2">
+                                      <div className="w-3 h-3 bg-blue-600 rounded"></div>
+                                      Artist
+                                    </div>
+                                    <button
+                                      onClick={() => handleCopyArtists(post.tag_categories.artist)}
+                                      className="p-1 hover:bg-gray-800 transition-colors rounded text-gray-400 hover:text-white"
+                                      title="Copy all artists"
+                                    >
+                                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                      </svg>
+                                    </button>
+                                  </h3>
+                                  <div className="flex flex-wrap gap-1">
+                                    {post.tag_categories.artist.map((tag, tagIndex) => (
+                                      <span
+                                        key={tagIndex}
+                                        className="px-2 py-1 bg-blue-600/80 text-blue-100 text-xs rounded hover:bg-blue-600 transition-colors cursor-pointer"
+                                        onClick={(e) => handleTagClick(e, post.id, tag)}
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Character Section */}
+                              {post.tag_categories.character && post.tag_categories.character.length > 0 && (
+                                <div className="mb-4">
+                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
+                                    <div className="w-3 h-3 bg-green-600 rounded"></div>
+                                    Character
+                                  </h3>
+                                  <div className="flex flex-wrap gap-1">
+                                    {post.tag_categories.character.map((tag, tagIndex) => (
+                                      <span
+                                        key={tagIndex}
+                                        className="px-2 py-1 bg-green-600/80 text-green-100 text-xs rounded hover:bg-green-600 transition-colors cursor-pointer"
+                                        onClick={(e) => handleTagClick(e, post.id, tag)}
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Copyright Section */}
+                              {post.tag_categories.copyright && post.tag_categories.copyright.length > 0 && (
+                                <div className="mb-4">
+                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
+                                    <div className="w-3 h-3 bg-purple-600 rounded"></div>
+                                    Copyright
+                                  </h3>
+                                  <div className="flex flex-wrap gap-1">
+                                    {post.tag_categories.copyright.map((tag, tagIndex) => (
+                                      <span
+                                        key={tagIndex}
+                                        className="px-2 py-1 bg-purple-600/80 text-purple-100 text-xs rounded hover:bg-purple-600 transition-colors cursor-pointer"
+                                        onClick={(e) => handleTagClick(e, post.id, tag)}
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Species Section */}
+                              {post.tag_categories.species && post.tag_categories.species.length > 0 && (
+                                <div className="mb-4">
+                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
+                                    <div className="w-3 h-3 bg-yellow-600 rounded"></div>
+                                    Species
+                                  </h3>
+                                  <div className="flex flex-wrap gap-1">
+                                    {post.tag_categories.species.map((tag, tagIndex) => (
+                                      <span
+                                        key={tagIndex}
+                                        className="px-2 py-1 bg-yellow-600/80 text-yellow-100 text-xs rounded hover:bg-yellow-600 transition-colors cursor-pointer"
+                                        onClick={(e) => handleTagClick(e, post.id, tag)}
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* General Section */}
+                              {post.tag_categories.general && post.tag_categories.general.length > 0 && (
+                                <div className="mb-4">
+                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
+                                    <div className="w-3 h-3 bg-gray-600 rounded"></div>
+                                    General
+                                  </h3>
+                                  <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto">
+                                    {post.tag_categories.general.map((tag, tagIndex) => (
+                                      <span
+                                        key={tagIndex}
+                                        className="px-2 py-1 bg-gray-700/80 text-gray-300 text-xs rounded hover:bg-gray-600 transition-colors cursor-pointer"
+                                        onClick={(e) => handleTagClick(e, post.id, tag)}
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Meta Section */}
+                              {post.tag_categories.meta && post.tag_categories.meta.length > 0 && (
+                                <div className="mb-4">
+                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
+                                    <div className="w-3 h-3 bg-indigo-600 rounded"></div>
+                                    Meta
+                                  </h3>
+                                  <div className="flex flex-wrap gap-1">
+                                    {post.tag_categories.meta.map((tag, tagIndex) => (
+                                      <span
+                                        key={tagIndex}
+                                        className="px-2 py-1 bg-indigo-700/80 text-indigo-300 text-xs rounded hover:bg-indigo-600 transition-colors cursor-pointer"
+                                        onClick={(e) => handleTagClick(e, post.id, tag)}
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Lore Section */}
+                              {post.tag_categories.lore && post.tag_categories.lore.length > 0 && (
+                                <div className="mb-4">
+                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
+                                    <div className="w-3 h-3 bg-red-600 rounded"></div>
+                                    Lore
+                                  </h3>
+                                  <div className="flex flex-wrap gap-1">
+                                    {post.tag_categories.lore.map((tag, tagIndex) => (
+                                      <span
+                                        key={tagIndex}
+                                        className="px-2 py-1 bg-red-700/80 text-red-300 text-xs rounded hover:bg-red-600 transition-colors cursor-pointer"
+                                        onClick={(e) => handleTagClick(e, post.id, tag)}
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            /* Fallback for non-categorized tags (other APIs) */
+                            <div className="mb-4">
+                              <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
+                                <div className="w-3 h-3 bg-gray-600 rounded"></div>
+                                All Tags
+                              </h3>
+                              <div className="flex flex-wrap gap-1 max-h-64 overflow-y-auto">
+                                {post.tags?.map((tag, tagIndex) => (
+                                  <span
+                                    key={tagIndex}
+                                    className="px-2 py-1 bg-gray-700/80 text-gray-300 text-xs rounded hover:bg-gray-600 transition-colors cursor-pointer"
+                                    onClick={(e) => handleTagClick(e, post.id, tag)}
+                                  >
+                                    {tag}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Dismiss Button */}
+                          <div className="border-t border-gray-700 pt-3 mt-3">
+                            <button
+                              onClick={() => setTagsMenuOpen(null)}
+                              className="w-full py-2 text-gray-400 hover:text-white text-sm transition-colors"
+                            >
+                              Dismiss
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+
+            {/* Loading indicator */}
+            {loading && (
+              <div className="flex justify-center py-8">
+                <div className="w-8 h-8 border-2 border-text-muted border-t-text-primary rounded-full animate-spin"></div>
+              </div>
+            )}
+
+            {/* No more posts indicator */}
+            {!hasMore && posts.length > 0 && (
+              <div className="text-center py-8">
+                <p className="text-text-muted">No hay más posts para mostrar</p>
+              </div>
+            )}
+
+            {/* Error message */}
+            {errorMessage && (
+              <div className="text-center py-16">
+                <svg className="w-16 h-16 text-red-400 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
+                </svg>
+                <h3 className="text-xl font-medium text-text-primary mb-2">Oops! Algo salió mal</h3>
+                <p className="text-text-muted mb-4">{errorMessage}</p>
+                <button 
+                  onClick={() => {
+                    setErrorMessage('')
+                    loadPosts(1, true)
+                  }}
+                  className="px-4 py-2 bg-brand-blue hover:bg-brand-blue/80 text-white rounded transition-colors"
+                >
+                  Intentar nuevamente
+                </button>
+              </div>
+            )}
+
+            {/* No posts found */}
+            {!loading && posts.length === 0 && query && !errorMessage && (
+              <div className="text-center py-16">
+                <svg className="w-16 h-16 text-text-muted mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.172 16.172a4 4 0 015.656 0M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                </svg>
+                <h3 className="text-xl font-medium text-text-primary mb-2">No se encontraron resultados</h3>
+                <p className="text-text-muted">Intenta con otros términos de búsqueda en {selectedSource.name}</p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Search Modal */}
+      {isSearchModalOpen && (
+        <>
+          {/* Modal Overlay */}
+          <div 
+            className="fixed inset-0 z-50 bg-black/50"
+            onClick={() => setIsSearchModalOpen(false)}
+          />
+          
+          {/* Modal Content */}
+          <div className="fixed inset-y-0 right-0 z-50 w-96 bg-dark-bg border-l border-dark-hover">
+            <div className="h-full flex flex-col">
+              {/* Modal Header */}
+              <div className="flex items-center justify-between p-6 border-b border-dark-hover">
+                <h2 className="text-xl font-medium text-text-primary">Search</h2>
+                <button
+                  onClick={() => setIsSearchModalOpen(false)}
+                  className="p-1 hover:bg-dark-hover transition-colors rounded"
+                >
+                  <svg className="w-6 h-6 text-text-primary" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="flex-1 p-6 overflow-y-auto">
+                {/* Search Input */}
+                <div className="mb-6">
+                  <div className="relative">
+                    <input
+                      type="text"
+                      placeholder="Search for tags"
+                      value={modalSearchTerm}
+                      onChange={(e) => setModalSearchTerm(e.target.value)}
+                      onKeyPress={(e) => {
+                        if (e.key === 'Enter' && modalSearchTerm.trim()) {
+                          addTag(modalSearchTerm.trim())
+                        }
+                      }}
+                      className="w-full px-4 py-3 pl-12 bg-dark-card border border-dark-hover text-text-primary placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-brand-blue/50 focus:border-brand-blue/50 transition-all duration-200 rounded-full"
+                    />
+                    <div className="absolute left-4 top-1/2 transform -translate-y-1/2">
+                      <svg className="w-5 h-5 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                      </svg>
+                    </div>
+                    <button className="absolute right-4 top-1/2 transform -translate-y-1/2">
+                      <svg className="w-5 h-5 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+                    
+                    {/* Tag Suggestions Dropdown */}
+                    {(modalTagSuggestions.length > 0 || isModalSearching) && modalSearchTerm.length >= 2 && (
+                      <div className="absolute top-full left-0 right-0 bg-dark-card border border-dark-hover z-50 max-h-64 overflow-y-auto rounded mt-1">
+                        {isModalSearching ? (
+                          <div className="px-4 py-3 flex items-center gap-3">
+                            <div className="w-4 h-4 border-2 border-text-muted border-t-text-primary rounded-full animate-spin"></div>
+                            <span className="text-text-muted text-sm">Searching...</span>
+                          </div>
+                        ) : (
+                          modalTagSuggestions.map((suggestion, index) => (
+                            <button
+                              key={index}
+                              onClick={() => addTag(suggestion.tag)}
+                              className="w-full px-4 py-2 flex items-center justify-between hover:bg-dark-hover transition-all duration-200 text-left"
+                            >
+                              <span className="text-text-primary text-sm font-light">
+                                {suggestion.tag}
+                              </span>
+                              <span className="text-text-muted text-xs">
+                                {suggestion.count > 1000 ? Math.floor(suggestion.count / 1000) + 'k' : suggestion.count}
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Advanced Filter Dropdowns */}
+                <div className="flex gap-3 mb-8 flex-wrap">
+                  {/* Sort Dropdown */}
+                  <div className="relative">
+                    <button 
+                      onClick={() => setSortDropdownOpen(!sortDropdownOpen)}
+                      className="flex items-center gap-2 px-4 py-2 bg-dark-card border border-dark-hover text-text-primary hover:bg-dark-hover transition-colors rounded"
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" />
+                      </svg>
+                      <span>{filters.sort}</span>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+                    
+                    {sortDropdownOpen && (
+                      <div className="absolute top-full left-0 mt-1 bg-dark-card border border-dark-hover rounded shadow-lg z-50 min-w-[140px]">
+                        {SORT_OPTIONS.map((option) => (
+                          <button
+                            key={option.id}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              console.log('🎯 Sort option clicked:', option.id)
+                              dispatch({ type: 'SET_SORT', payload: option.id })
+                              setSortDropdownOpen(false)
+                              console.log('✅ Sort filter updated to:', option.id)
+                            }}
+                            className={`w-full px-4 py-2 text-left hover:bg-dark-hover transition-colors ${
+                              filters.sort === option.id ? 'bg-dark-hover text-brand-blue' : 'text-text-primary'
+                            }`}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Rating Dropdown */}
+                  <div className="relative">
+                    <button 
+                      onClick={() => setRatingDropdownOpen(!ratingDropdownOpen)}
+                      className="flex items-center gap-2 px-4 py-2 bg-dark-card border border-dark-hover text-text-primary hover:bg-dark-hover transition-colors rounded"
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                      </svg>
+                      <span>{filters.rating}</span>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+                    
+                    {ratingDropdownOpen && (
+                      <div className="absolute top-full left-0 mt-1 bg-dark-card border border-dark-hover rounded shadow-lg z-50 min-w-[140px]">
+                        {RATING_OPTIONS.map((option) => (
+                          <button
+                            key={option.id}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              console.log('🎯 Rating option clicked:', option.id)
+                              dispatch({ type: 'SET_RATING', payload: option.id })
+                              setRatingDropdownOpen(false)
+                              console.log('✅ Rating filter updated to:', option.id)
+                            }}
+                            className={`w-full px-4 py-2 text-left hover:bg-dark-hover transition-colors ${
+                              filters.rating === option.id ? 'bg-dark-hover text-brand-blue' : 'text-text-primary'
+                            }`}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Score Dropdown */}
+                  <div className="relative">
+                    <button 
+                      onClick={() => setScoreDropdownOpen(!scoreDropdownOpen)}
+                      className={`flex items-center gap-2 px-4 py-2 bg-dark-card border border-dark-hover text-text-primary hover:bg-dark-hover transition-colors rounded ${
+                        filters.score === 'Score' ? 'opacity-60' : ''
+                      }`}
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z" />
+                      </svg>
+                      <span>{filters.score}</span>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                      </svg>
+                    </button>
+                    
+                    {scoreDropdownOpen && (
+                      <div className="absolute top-full left-0 mt-1 bg-dark-card border border-dark-hover rounded shadow-lg z-50 min-w-[120px] max-h-48 overflow-y-auto">
+                        {SCORE_OPTIONS.map((option) => (
+                          <button
+                            key={option.id}
+                            onClick={(e) => {
+                              e.preventDefault()
+                              e.stopPropagation()
+                              console.log('🎯 Score option clicked:', option.id)
+                              dispatch({ type: 'SET_SCORE', payload: option.id })
+                              setScoreDropdownOpen(false)
+                              console.log('✅ Score filter updated to:', option.id)
+                            }}
+                            className={`w-full px-4 py-2 text-left hover:bg-dark-hover transition-colors ${
+                              filters.score === option.id ? 'bg-dark-hover text-brand-blue' : 'text-text-primary'
+                            } ${
+                              option.id === 'Score' ? 'opacity-60' : ''
+                            }`}
+                          >
+                            {option.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Selected Tags Section */}
+                <div className="mb-6">
+                  <h3 className="text-lg font-medium text-text-primary mb-4">Selected tags</h3>
+                  <div className="flex flex-wrap gap-2">
+                    {selectedTags.length === 0 ? (
+                      <span className="text-text-muted text-sm italic">No tags selected</span>
+                    ) : (
+                      selectedTags.map((tag, index) => (
+                        <span key={index} className="inline-flex items-center gap-2 px-3 py-1 bg-dark-card border border-dark-hover text-text-primary rounded">
+                          {tag}
+                          <button 
+                            onClick={() => removeTag(tag)}
+                            className="hover:text-red-400 transition-colors"
+                          >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                            </svg>
+                          </button>
+                        </span>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Note Section */}
+                <div className="text-sm text-text-muted space-y-1">
+                  <p className="font-medium">Note:</p>
+                  <p>To remove a tag, click on its name</p>
+                  <p>To exclude search results with a specific tag, click the block icon next to it</p>
+                </div>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="p-6 border-t border-dark-hover">
+                <button 
+                  onClick={executeModalSearch}
+                  className="w-full py-3 bg-brand-blue hover:bg-brand-blue/80 text-white font-medium transition-colors rounded-full"
+                >
+                  {selectedTags.length > 0 ? 'Search' : 'Go to Home'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Copy Toast Notification */}
+      {showCopyToast && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none">
+          {/* Blur background */}
+          <div className="absolute inset-0 bg-black/20 backdrop-blur-sm"></div>
+          
+          {/* Toast message */}
+          <div className="relative bg-black/90 backdrop-blur-md border border-gray-700 rounded-lg px-6 py-3 shadow-xl animate-pulse">
+            <div className="flex items-center gap-3">
+              <svg className="w-5 h-5 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+              </svg>
+              <span className="text-white font-medium">Link copied to clipboard</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Artist Copy Toast Notification */}
+      {showArtistCopyToast && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none">
+          {/* Blur background */}
+          <div className="absolute inset-0 bg-black/20 backdrop-blur-sm"></div>
+          
+          {/* Toast message */}
+          <div className="relative bg-black/90 backdrop-blur-md border border-gray-700 rounded-lg px-6 py-3 shadow-xl animate-pulse">
+            <div className="flex items-center gap-3">
+              <svg className="w-5 h-5 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+              </svg>
+              <span className="text-white font-medium">Artists copied to clipboard</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Tag Context Menu */}
+      {tagContextMenu && menuPosition && (
+        <div 
+          className="fixed z-50 bg-black/90 backdrop-blur-md border border-gray-700 rounded-lg shadow-xl min-w-[160px] tag-context-menu"
+          style={{
+            left: `${menuPosition.x}px`,
+            top: `${menuPosition.y}px`,
+            transform: 'translateY(-100%)'
+          }}
+        >
+          <div className="p-1">
+            <button
+              onClick={() => handleTagAction('add', tagContextMenu.tag)}
+              className="w-full px-3 py-2 text-left hover:bg-gray-800 transition-colors text-gray-300 hover:text-white text-sm flex items-center gap-2"
+            >
+              <svg className="w-3 h-3 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6v6m0 0v6m0-6h6m-6 0H6" />
+              </svg>
+              Add to search
+            </button>
+            
+            <button
+              onClick={() => handleTagAction('new', tagContextMenu.tag)}
+              className="w-full px-3 py-2 text-left hover:bg-gray-800 transition-colors text-gray-300 hover:text-white text-sm flex items-center gap-2"
+            >
+              <svg className="w-3 h-3 text-blue-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+              New search
+            </button>
+            
+            {isTagInCurrentSearch(tagContextMenu.tag) && (
+              <button
+                onClick={() => handleTagAction('remove', tagContextMenu.tag)}
+                className="w-full px-3 py-2 text-left hover:bg-gray-800 transition-colors text-gray-300 hover:text-white text-sm flex items-center gap-2"
+              >
+                <svg className="w-3 h-3 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 12H4" />
+                </svg>
+                Remove from search
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Scroll to Top Button */}
+      {showScrollToTop && (
+        <button
+          onClick={scrollToTop}
+          className="fixed bottom-8 right-8 z-50 w-14 h-14 bg-dark-card/80 backdrop-blur-md border border-dark-hover hover:border-brand-blue/50 rounded-full flex items-center justify-center transition-all duration-300 hover:bg-brand-blue/20 hover:scale-110 group shadow-lg"
+          aria-label="Scroll to top"
+        >
+          <svg 
+            className="w-6 h-6 text-text-secondary group-hover:text-brand-blue transition-colors duration-300" 
+            fill="none" 
+            stroke="currentColor" 
+            viewBox="0 0 24 24"
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" />
+          </svg>
+        </button>
+      )}
+    </main>
+  )
+}
