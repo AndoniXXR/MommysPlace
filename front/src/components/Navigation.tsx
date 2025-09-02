@@ -1,0 +1,148 @@
+'use client'
+
+import { usePathname } from 'next/navigation'
+import InstallPWA from '@/components/InstallPWA'
+
+interface NavigationProps {
+  isMenuOpen: boolean
+  setIsMenuOpen: (open: boolean) => void
+}
+
+export default function Navigation({ isMenuOpen, setIsMenuOpen }: NavigationProps) {
+  const pathname = usePathname()
+
+  const navItems = [
+    { href: '/', label: 'Home', icon: 'home' },
+    { href: '/faq', label: 'F.A.Q.', icon: 'question' },
+    { href: '/legal', label: 'Legal', icon: 'document' },
+  ]
+
+  const renderIcon = (iconName: string) => {
+    const iconClass = "w-5 h-5"
+    switch (iconName) {
+      case 'home':
+        return (
+          <svg className={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+          </svg>
+        )
+      case 'question':
+        return (
+          <svg className={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+        )
+      case 'document':
+        return (
+          <svg className={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
+          </svg>
+        )
+      case 'settings':
+        return (
+          <svg className={iconClass} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+        )
+      default:
+        return null
+    }
+  }
+
+  return (
+    <>
+      {/* Overlay to block interaction and close sidebar when clicked */}
+      {isMenuOpen && (
+        <div 
+          className="fixed inset-0 z-40 bg-black/20"
+          onClick={() => setIsMenuOpen(false)}
+        />
+      )}
+
+      {/* Sidebar Menu */}
+      {isMenuOpen && (
+        <div className="fixed inset-y-0 left-0 z-50 w-80 bg-dark-bg/95 backdrop-blur-lg animate-gradient-y">
+          <div className="h-full flex flex-col">
+            {/* Menu Header */}
+            <div className="flex flex-col items-center pt-12 pb-8">
+              {/* Close Button */}
+              <div className="absolute top-6 right-6">
+                <button
+                  onClick={() => setIsMenuOpen(false)}
+                  className="w-10 h-10 flex items-center justify-center hover:bg-dark-hover transition-all duration-200 group"
+                >
+                  <svg className="w-6 h-6 text-text-primary group-hover:text-brand-blue transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+
+              {/* Logo */}
+              <div className="mb-4">
+                <a href="/" className="block">
+                  <img src="/mommy.png" alt="Mommy's Place Logo" className="w-16 h-16 object-contain cursor-pointer hover:opacity-80 transition-opacity" />
+                </a>
+              </div>
+
+              {/* App Title */}
+              <h1 className="text-2xl font-semibold text-text-primary">Mommy's Place</h1>
+            </div>
+
+            {/* Menu Items */}
+            <nav className="flex-1 px-6">
+              <div className="space-y-2">
+                {/* Navigation Items */}
+                {navItems.map((item) => {
+                  const isActive = pathname === item.href
+                  return (
+                    <a 
+                      key={item.href}
+                      href={item.href} 
+                      className={`flex items-center px-4 py-3 transition-all duration-200 ${
+                        isActive 
+                          ? 'bg-dark-hover text-text-primary font-medium hover:bg-dark-card' 
+                          : 'text-text-secondary hover:text-text-primary hover:bg-dark-hover'
+                      }`}
+                    >
+                      {renderIcon(item.icon)}
+                      <span className="ml-4">{item.label}</span>
+                    </a>
+                  )
+                })}
+
+                {/* Install App */}
+                <InstallPWA />
+
+                {/* Settings - Coming Soon */}
+                <div className="flex items-center px-4 py-3 text-text-muted cursor-not-allowed">
+                  {renderIcon('settings')}
+                  <span className="ml-4">Settings</span>
+                  <span className="ml-auto text-xs bg-dark-hover px-2 py-1 rounded">Soon</span>
+                </div>
+              </div>
+            </nav>
+
+            {/* Social Footer */}
+            <div className="px-6 pb-8">
+              <div className="flex justify-center space-x-12">
+                <a href="https://x.com/madam_snu" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
+                  <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
+                  </svg>
+                </a>
+
+                <a href="#" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200 cursor-not-allowed">
+                  <svg className="w-8 h-8 mb-2" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419-.0190 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9460 2.4189-2.1568 2.4189Z"/>
+                  </svg>
+                  <span className="text-sm">Discord</span>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}

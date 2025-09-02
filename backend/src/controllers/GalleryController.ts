@@ -364,9 +364,31 @@ export class GalleryController {
    */
   public downloadFile = async (req: Request, res: Response): Promise<void> => {
     try {
+      console.log('🔍 [BACKEND] downloadFile called - Method:', req.method)
+      
+      // Handle OPTIONS preflight request
+      if (req.method === 'OPTIONS') {
+        console.log('✈️ [BACKEND] Handling OPTIONS preflight request')
+        res.setHeader('Access-Control-Allow-Origin', 'http://localhost:3000')
+        res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS')
+        res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept')
+        res.setHeader('Access-Control-Max-Age', '86400') // 24 hours
+        res.status(204).end()
+        return
+      }
+      
       const { url, filename } = req.query
       
+      console.log('🔍 [BACKEND] downloadFile called with:', { 
+        url, 
+        filename, 
+        origin: req.get('Origin'),
+        referer: req.get('Referer'),
+        userAgent: req.get('User-Agent')
+      })
+      
       if (!url || typeof url !== 'string') {
+        console.log('❌ [BACKEND] Invalid URL provided')
         res.status(400).json({
           success: false,
           error: 'Valid URL required'
@@ -374,13 +396,23 @@ export class GalleryController {
         return
       }
 
-      console.log(`📥 Proxying download for: ${url}`)
+      console.log(`📥 [BACKEND] Proxying download for: ${url}`)
+
+      // Determine appropriate referer based on URL
+      let referer = 'https://e621.net/' // Default referer
+      if (url.includes('yande.re') || url.includes('assets.yande.re') || url.includes('files.yande.re')) {
+        referer = 'https://yande.re/'
+      } else if (url.includes('danbooru.donmai.us')) {
+        referer = 'https://danbooru.donmai.us/'
+      } else if (url.includes('e6ai.net')) {
+        referer = 'https://e6ai.net/'
+      }
 
       // Fetch the file with proper headers to bypass CORS/restrictions
       const response = await fetch(url, {
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-          'Referer': 'https://e621.net/',
+          'Referer': referer,
           'Accept': 'image/*,*/*;q=0.8'
         }
       })
@@ -393,13 +425,35 @@ export class GalleryController {
       const contentType = response.headers.get('content-type') || 'application/octet-stream'
       const contentLength = response.headers.get('content-length')
 
-      // Set response headers for download
+      // Set response headers for inline display (not download)
       res.setHeader('Content-Type', contentType)
-      res.setHeader('Content-Disposition', `attachment; filename="${filename || 'download'}"`)
+      
+      // Add CORS headers explicitly
+      res.setHeader('Access-Control-Allow-Origin', 'http://localhost:3000')
+      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS')
+      res.setHeader('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept')
+      
+      // Only add Content-Disposition if filename is explicitly requested
+      if (filename) {
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`)
+        console.log('📎 [BACKEND] Set Content-Disposition to attachment with filename:', filename)
+      } else {
+        // For image display in browser, use inline disposition
+        res.setHeader('Content-Disposition', 'inline')
+        console.log('📎 [BACKEND] Set Content-Disposition to inline')
+      }
       
       if (contentLength) {
         res.setHeader('Content-Length', contentLength)
+        console.log('📏 [BACKEND] Content-Length set to:', contentLength)
       }
+      
+      console.log('🎯 [BACKEND] Response headers set:', {
+        'Content-Type': contentType,
+        'Content-Disposition': filename ? `attachment; filename="${filename}"` : 'inline',
+        'Content-Length': contentLength,
+        'Access-Control-Allow-Origin': 'http://localhost:3000'
+      })
 
       // Stream the file data
       const body = response.body

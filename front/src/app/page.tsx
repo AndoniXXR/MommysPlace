@@ -4,21 +4,10 @@ import { useState, useEffect } from 'react'
 import Header from '@/components/Header'
 import SearchSection from '@/components/SearchSection'
 import DomainSection from '@/components/DomainSection'
+import InstallPWA from '@/components/InstallPWA'
+import SearchHistory from '@/components/SearchHistory'
 
 const domains = [
-  {
-    name: 'danbooru',
-    displayName: 'danbooru.donmai.us',
-    icon: 'https://danbooru.donmai.us/favicon.ico',
-    isIcon: true,
-    categories: [
-      { name: 'Latest posts', tag: '', image: null },
-      { name: 'Safe content', tag: 'rating:safe', image: null },
-      { name: 'Overwatch', tag: 'overwatch', image: null },
-      { name: 'Genshin Impact', tag: 'genshin_impact', image: null },
-      { name: 'Pokemon', tag: 'pokemon', image: null }
-    ]
-  },
   {
     name: 'e621',
     displayName: 'e621.net',
@@ -27,24 +16,50 @@ const domains = [
     categories: [
       { name: 'Top posts', tag: 'score:>50', image: null },
       { name: 'Trending posts', tag: 'order:rank', image: null },
-      { name: 'Pokemon', tag: 'pokemon', image: null },
-      { name: 'Furry', tag: 'anthro', image: null },
+      { name: 'Popular by page', tag: 'order:favcount', image: null },
+      { name: 'Best score', tag: 'order:score', image: null },
       { name: 'Dragons', tag: 'dragon', image: null }
     ]
   },
   {
-    name: 'xbooru',
-    displayName: 'xbooru.com',
-    icon: 'https://xbooru.com/favicon.ico',
+    name: 'e926',
+    displayName: 'e926.net (SFW)',
+    icon: 'https://e926.net/favicon.ico',
     isIcon: true,
     categories: [
-      { name: 'Top posts', tag: 'score:>10', image: null },
-      { name: 'Trending posts', tag: 'sort:score', image: null },
-      { name: 'Anime', tag: 'anime', image: null },
-      { name: 'Game', tag: 'game_character', image: null },
-      { name: 'Original', tag: 'original', image: null }
+      { name: 'Safe posts', tag: 'rating:s', image: null },
+      { name: 'Popular', tag: 'order:rank', image: null },
+      { name: 'Trending', tag: 'order:favcount', image: null },
+      { name: 'Best score', tag: 'order:score', image: null },
+      { name: 'Recent', tag: 'order:id_desc', image: null }
     ]
-  }
+  },
+  {
+    name: 'e6ai',
+    displayName: 'e6ai.net',
+    icon: 'https://e6ai.net/favicon.ico',
+    isIcon: true,
+    categories: [
+      { name: 'Top posts', tag: 'score:>100', image: null },
+      { name: 'Anthro', tag: 'anthro', image: null },
+      { name: 'Female', tag: 'female', image: null },
+      { name: 'Male', tag: 'male', image: null },
+      { name: 'Best score', tag: 'order:score', image: null }
+    ]
+  },
+  {
+    name: 'yandere',
+    displayName: 'yande.re',
+    icon: 'https://yande.re/favicon.ico',
+    isIcon: true,
+    categories: [
+      { name: 'Popular', tag: 'order:popular_1d', image: null },
+      { name: 'Recent', tag: 'order:date', image: null },
+      { name: 'Score', tag: 'order:score', image: null },
+      { name: 'Rating Safe', tag: 'rating:s', image: null },
+      { name: 'Rating Explicit', tag: 'rating:e', image: null }
+    ]
+  },
 ]
 
 export default function Home() {
@@ -116,40 +131,21 @@ export default function Home() {
                   Home
                 </a>
 
-                {/* Other sites */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 01 9-9" />
-                  </svg>
-                  Other sites
-                </a>
 
                 {/* Install App */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                  </svg>
-                  Install App
-                </a>
+                <InstallPWA />
 
                 {/* F.A.Q. */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                <a href="/faq" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
                   <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
                   F.A.Q.
                 </a>
 
-                {/* Blog */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
-                  </svg>
-                  Blog
-                </a>
 
                 {/* Legal */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                <a href="/legal" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
                   <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
                   </svg>
@@ -165,24 +161,16 @@ export default function Home() {
                   Settings
                 </a>
 
-                {/* Premium */}
-                <a href="#" className="flex items-center px-4 py-3 text-brand-blue hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4 text-brand-blue" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M5 16L3 14l5.5-5.5L12 12l4.5-4.5L22 9l-6.99 7L12 19l-7-3z"/>
-                  </svg>
-                  Premium
-                </a>
               </div>
             </nav>
 
             {/* Social Footer */}
             <div className="px-6 pb-8">
               <div className="flex justify-center space-x-12">
-                <a href="#" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
-                  <svg className="w-8 h-8 mb-2" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M23.953 4.57a10 10 0 01-2.825.775 4.958 4.958 0 002.163-2.723c-.951.555-2.005.959-3.127 1.184a4.92 4.92 0 00-8.384 4.482C7.69 8.095 4.067 6.13 1.64 3.162a4.822 4.822 0 00-.666 2.475c0 1.71.87 3.213 2.188 4.096a4.904 4.904 0 01-2.228-.616v.06a4.923 4.923 0 003.946 4.827 4.996 4.996 0 01-2.212.085 4.936 4.936 0 004.604 3.417 9.867 9.867 0 01-6.102 2.105c-.39 0-.779-.023-1.17-.067a13.995 13.995 0 007.557 2.209c9.053 0 13.998-7.496 13.998-13.985 0-.21 0-.42-.015-.63A9.935 9.935 0 0024 4.59z"/>
+                <a href="https://x.com/madam_snu" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
+                  <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
                   </svg>
-                  <span className="text-sm">Twitter</span>
                 </a>
 
                 <a href="#" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
@@ -214,9 +202,11 @@ export default function Home() {
 
           <SearchSection />
 
+          <SearchHistory />
+
           {/* Featured Section */}
           <div className="mb-12 flex justify-center">
-            <div className="w-[628px]">
+            <div className="w-[870px]">
               <h2 className="text-2xl font-medium mb-2 text-text-primary">Featured</h2>
               <p className="text-text-muted mb-8 font-light">Tags & filters</p>
             </div>

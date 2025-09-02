@@ -1,0 +1,35 @@
+{
+  "name": "Mommy's Place",
+  "short_name": "Mommy's Place",
+  "description": "Find the best content from your favorite galleries, games, anime, and more!",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1a1625",
+  "theme_color": "#6366f1",
+  "orientation": "portrait-primary",
+  "scope": "/",
+  "lang": "en",
+  "icons": [
+    {
+      "src": "/mommy.png",
+      "sizes": "any",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["entertainment", "lifestyle"],
+  "shortcuts": [
+    {
+      "name": "Search",
+      "short_name": "Search",
+      "description": "Search for content",
+      "url": "/search?recent=true",
+      "icons": [
+        {
+          "src": "/mommy.png",
+          "sizes": "96x96"
+        }
+      ]
+    }
+  ]
+}

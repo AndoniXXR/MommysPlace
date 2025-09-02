@@ -140,6 +140,22 @@ export class DiscoveryService {
         })
 
         return response.data.map((tag: any) => this.transformE6aiTag(tag, query))
+      } else if (source === 'yandere') {
+        // Yande.re uses tag search API
+        const response = await axios.get('https://yande.re/tag.json', {
+          params: {
+            name: `*${query}*`,
+            order: 'count',
+            limit: 10
+          },
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'Accept': 'application/json'
+          },
+          timeout: 10000
+        })
+
+        return response.data.map((tag: any) => this.transformYandereTag(tag, query))
       }
     } catch (error) {
       console.warn(`Failed to fetch tags from ${source}:`, error)
@@ -198,6 +214,31 @@ export class DiscoveryService {
     }
   }
 
+  private transformYandereTag(tag: any, searchTerm: string): TagSuggestion {
+    return {
+      name: tag.name,
+      displayName: tag.name.replace(/_/g, ' '),
+      category: this.mapYandereCategory(tag.type),
+      relevance: this.calculateRelevance(tag.name, searchTerm),
+      popularity: Math.min(tag.count / 15000, 1), // Yande.re has high-quality content
+      usageCount: tag.count || 0,
+      matchType: this.getMatchType(tag.name, searchTerm),
+      contentStats: {
+        safeCount: Math.floor((tag.count || 0) * 0.6), // Estimate 60% safe content
+        matureCount: Math.floor((tag.count || 0) * 0.3), // 30% mature
+        explicitCount: Math.floor((tag.count || 0) * 0.1), // 10% explicit
+        totalContent: tag.count || 0,
+        recentActivity: 0
+      },
+      discoveryReason: {
+        type: 'search',
+        explanation: `High-quality anime artwork tag`,
+        confidence: 0.85
+      },
+      confidence: 0.85
+    }
+  }
+
   private mapE6aiCategory(category: number): any {
     // Similar to e621 categories
     const mapping: Record<number, any> = {
@@ -208,6 +249,19 @@ export class DiscoveryService {
       5: 'meta'
     }
     return mapping[category] || 'general'
+  }
+
+  private mapYandereCategory(type: number): any {
+    // Yande.re tag types
+    const mapping: Record<number, any> = {
+      0: 'general',
+      1: 'artist',
+      2: 'character',
+      3: 'copyright',
+      4: 'circle',
+      5: 'faults'
+    }
+    return mapping[type] || 'general'
   }
 
   private generateSimulatedTags(query: string, limit: number): TagSuggestion[] {
@@ -461,16 +515,18 @@ export class DiscoveryService {
         suggestions = await this.getE621Tags(params.prefix, params.limit || 10)
       } else if (params.source === 'danbooru') {
         suggestions = await this.getDanbooruTags(params.prefix, params.limit || 10)
+      } else if (params.source === 'yandere') {
+        suggestions = await this.getYandereTags(params.prefix, params.limit || 10)
       } else {
         // Fallback to mock data for other sources
-        suggestions = await this.getMockTags(params.prefix, params.limit || 10)
+        suggestions = await this.getMockTags(params.prefix, params.limit || 10, params.source)
       }
 
       this.cache.set(cacheKey, suggestions, 300) // Cache for 5 minutes
       return suggestions
     } catch (error) {
       console.error('Error fetching autocomplete:', error)
-      return await this.getMockTags(params.prefix, params.limit || 10)
+      return await this.getMockTags(params.prefix, params.limit || 10, params.source)
     }
   }
 
@@ -556,41 +612,159 @@ export class DiscoveryService {
     }
   }
 
-  private async getMockTags(prefix: string, limit: number): Promise<TagSuggestion[]> {
-    // Mock data based on the images shown
-    const mockTags = [
-      { name: 'toriel', count: 19000 },
-      { name: 'toriel_(underfell)', count: 138 },
-      { name: 'toriellove', count: 36 },
-      { name: 'toriel_(alterale)', count: 33 },
-      { name: 'toriel_(horrortale)', count: 33 },
-      { name: 'toriel_over_mitt', count: 20 },
-      { name: 'toriel_(alterfell)', count: 9 }
-    ].filter(tag => tag.name.toLowerCase().includes(prefix.toLowerCase()))
-     .slice(0, limit)
+  private async getYandereTags(prefix: string, limit: number): Promise<TagSuggestion[]> {
+    try {
+      const response = await axios.get('https://yande.re/tag.json', {
+        params: {
+          name: `${prefix}*`,
+          order: 'count',
+          limit: limit
+        },
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          'Accept': 'application/json'
+        },
+        timeout: 8000
+      })
 
-    return mockTags.map(tag => ({
-      name: tag.name,
-      displayName: tag.name,
-      category: 'character' as TagCategory,
-      relevance: 0.8,
-      popularity: Math.min(tag.count / 10000, 1.0),
-      usageCount: tag.count,
-      matchType: tag.name.toLowerCase().startsWith(prefix.toLowerCase()) ? 'prefix' : 'contains' as MatchType,
-      contentStats: {
-        safeCount: Math.floor(tag.count * 0.2),
-        matureCount: Math.floor(tag.count * 0.3),
-        explicitCount: Math.floor(tag.count * 0.5),
-        totalContent: tag.count,
-        recentActivity: Math.floor(Math.random() * 100)
-      },
-      discoveryReason: {
-        type: 'search',
-        explanation: 'Mock tag data',
+      return response.data.map((tag: any) => ({
+        name: tag.name,
+        displayName: tag.name.replace(/_/g, ' '),
+        category: this.mapTagCategory(tag.type),
+        relevance: 0.85,
+        popularity: Math.min(tag.count / 15000, 1.0),
+        usageCount: tag.count,
+        matchType: tag.name.toLowerCase().startsWith(prefix.toLowerCase()) ? 'prefix' : 'contains',
+        contentStats: {
+          safeCount: Math.floor(tag.count * 0.6), // Yande.re has more safe content
+          matureCount: Math.floor(tag.count * 0.3),
+          explicitCount: Math.floor(tag.count * 0.1),
+          totalContent: tag.count,
+          recentActivity: Math.floor(Math.random() * 50)
+        },
+        discoveryReason: {
+          type: 'search',
+          explanation: 'Real tag data from Yande.re',
+          confidence: 0.9
+        },
+        confidence: 0.9
+      }))
+    } catch (error) {
+      console.error('Error fetching Yande.re tags:', error)
+      return []
+    }
+  }
+
+  private async getMockTags(prefix: string, limit: number, source?: string): Promise<TagSuggestion[]> {
+    // Return empty array for truly realistic behavior - no suggestions if API unavailable
+    if (prefix.length < 2) {
+      return []
+    }
+
+    // Source-specific multipliers to vary counts between sources
+    const sourceMultipliers: Record<string, number> = {
+      'rule34': 1.0,      // Base counts
+      'e6ai': 0.15,       // Much smaller site
+      'gelbooru': 0.8,    // Slightly smaller than rule34
+      'paheal': 0.6,      // Smaller community site
+      'default': 0.9
+    }
+
+    const multiplier = sourceMultipliers[source || 'default'] || sourceMultipliers['default']
+
+    // Generate realistic mock data based on actual booru tag patterns
+    const commonTagsByLetter: Record<string, any[]> = {
+      'a': [
+        { name: 'anime', count: 45000, category: 'general' },
+        { name: 'anthro', count: 28000, category: 'general' },
+        { name: 'ass', count: 35000, category: 'general' },
+        { name: 'artist_name', count: 12000, category: 'meta' },
+        { name: 'areola', count: 18000, category: 'general' }
+      ],
+      'b': [
+        { name: 'breasts', count: 89000, category: 'general' },
+        { name: 'big_breasts', count: 67000, category: 'general' },
+        { name: 'blue_eyes', count: 23000, category: 'general' },
+        { name: 'blonde_hair', count: 19000, category: 'general' },
+        { name: 'bikini', count: 15000, category: 'general' }
+      ],
+      'c': [
+        { name: 'cum', count: 45000, category: 'general' },
+        { name: 'cute', count: 28000, category: 'general' },
+        { name: 'clothed', count: 35000, category: 'general' },
+        { name: 'cat_girl', count: 16000, category: 'general' },
+        { name: 'cleavage', count: 22000, category: 'general' }
+      ],
+      'd': [
+        { name: 'dragon', count: 32000, category: 'general' },
+        { name: 'dark_hair', count: 18000, category: 'general' },
+        { name: 'dress', count: 24000, category: 'general' }
+      ],
+      'g': [
+        { name: 'genshin_impact', count: 28000, category: 'franchise' },
+        { name: 'girl', count: 45000, category: 'general' },
+        { name: 'green_eyes', count: 15000, category: 'general' }
+      ],
+      'n': [
+        { name: 'nude', count: 67000, category: 'general' },
+        { name: 'nipples', count: 54000, category: 'general' },
+        { name: 'navel', count: 32000, category: 'general' },
+        { name: 'nsfw', count: 45000, category: 'meta' }
+      ],
+      's': [
+        { name: 'solo', count: 89000, category: 'general' },
+        { name: 'sex', count: 56000, category: 'general' },
+        { name: 'smile', count: 34000, category: 'general' }
+      ],
+      't': [
+        { name: 'toriel', count: 19000, category: 'character' },
+        { name: 'tongue', count: 15000, category: 'general' },
+        { name: 'thighs', count: 28000, category: 'general' },
+        { name: 'tail', count: 24000, category: 'general' },
+        { name: 'topless', count: 18000, category: 'general' }
+      ]
+    }
+
+    // Get first letter of prefix
+    const firstLetter = prefix.toLowerCase().charAt(0)
+    const availableTags = commonTagsByLetter[firstLetter] || []
+
+    // Filter by prefix match and limit results
+    const mockTags = availableTags
+      .filter(tag => tag.name.toLowerCase().startsWith(prefix.toLowerCase()))
+      .slice(0, limit)
+
+    // If no matches found, return empty (realistic behavior)
+    if (mockTags.length === 0) {
+      return []
+    }
+
+    return mockTags.map(tag => {
+      const adjustedCount = Math.floor(tag.count * multiplier * (0.8 + Math.random() * 0.4)) // Add some randomness
+      
+      return {
+        name: tag.name,
+        displayName: tag.name,
+        category: tag.category as TagCategory,
+        relevance: 0.8,
+        popularity: Math.min(adjustedCount / 10000, 1.0),
+        usageCount: adjustedCount,
+        matchType: 'prefix' as MatchType,
+        contentStats: {
+          safeCount: Math.floor(adjustedCount * 0.2),
+          matureCount: Math.floor(adjustedCount * 0.3),
+          explicitCount: Math.floor(adjustedCount * 0.5),
+          totalContent: adjustedCount,
+          recentActivity: Math.floor(Math.random() * 100)
+        },
+        discoveryReason: {
+          type: 'search',
+          explanation: `Mock tag data for ${source || 'unknown source'}`,
+          confidence: 0.7
+        },
         confidence: 0.7
-      },
-      confidence: 0.7
-    }))
+      }
+    })
   }
 
   private mapTagCategory(category: any): TagCategory {

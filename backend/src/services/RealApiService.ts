@@ -44,17 +44,13 @@ export class RealApiService {
       },
       rateLimitDelay: 1000,
       headers: {
-        'User-Agent': 'Rule34App/1.0 (contact: admin@example.com)'
-      }
-    },
-    'gelbooru': {
-      baseUrl: 'https://gelbooru.com',
-      endpoints: {
-        posts: '/index.php?page=dapi&s=post&q=index&json=1'
-      },
-      rateLimitDelay: 2000,
-      headers: {
-        'User-Agent': 'Rule34App/1.0 (test@example.com)'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'DNT': '1',
+        'Connection': 'keep-alive',
+        'Upgrade-Insecure-Requests': '1'
       }
     },
     'e6ai': {
@@ -66,16 +62,6 @@ export class RealApiService {
       headers: {
         'User-Agent': 'Rule34App/1.0 (contact: admin@example.com)',
         'Accept': 'application/json'
-      }
-    },
-    'xbooru': {
-      baseUrl: 'https://xbooru.com',
-      endpoints: {
-        posts: '/index.php?page=dapi&s=post&q=index&json=1'
-      },
-      rateLimitDelay: 2000,
-      headers: {
-        'User-Agent': 'Rule34App/1.0'
       }
     },
     'e621': {
@@ -98,26 +84,18 @@ export class RealApiService {
         'User-Agent': 'Rule34App/1.0 (contact: admin@example.com)'
       }
     },
-    'rule34-paheal': {
-      baseUrl: 'https://rule34.paheal.net',
+    'yandere': {
+      baseUrl: 'https://yande.re',
       endpoints: {
-        posts: '/post/list'
+        posts: '/post.json'
       },
-      rateLimitDelay: 3000,
+      rateLimitDelay: 1500,
       headers: {
-        'User-Agent': 'Rule34App/1.0'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept': 'application/json',
+        'Accept-Language': 'en-US,en;q=0.9'
       }
     },
-    'rule34': {
-      baseUrl: 'https://api.rule34.xxx',
-      endpoints: {
-        posts: '/index.php?page=dapi&s=post&q=index&json=1'
-      },
-      rateLimitDelay: 2000,
-      headers: {
-        'User-Agent': 'Rule34App/1.0'
-      }
-    }
   }
 
   constructor() {
@@ -172,20 +150,14 @@ export class RealApiService {
       
       if (source === 'danbooru') {
         posts = await this.fetchDanbooruPosts(config, options)
-      } else if (source === 'gelbooru') {
-        posts = await this.fetchGelbooruPosts(config, options)
       } else if (source === 'e6ai') {
         posts = await this.fetchE6aiPosts(config, options)
-      } else if (source === 'xbooru') {
-        posts = await this.fetchXbooruPosts(config, options)
       } else if (source === 'e621') {
         posts = await this.fetchE621Posts(config, options)
       } else if (source === 'e926') {
         posts = await this.fetchE621Posts(config, options)
-      } else if (source === 'rule34-paheal') {
-        posts = await this.fetchPahealPosts(config, options)
-      } else if (source === 'rule34') {
-        posts = await this.fetchRule34XxxPosts(config, options)
+      } else if (source === 'yandere') {
+        posts = await this.fetchYanderePosts(config, options)
       }
 
       // Cache the results
@@ -214,8 +186,9 @@ export class RealApiService {
       tagParts.push(options.tags)
     }
 
-    // Add sort parameter as Danbooru order tag
-    if (options.sort) {
+    // Add sort parameter as Danbooru order tag (only if no order is already specified)
+    const hasOrderTag = options.tags && options.tags.includes('order:')
+    if (options.sort && !hasOrderTag) {
       if (options.sort === 'score') {
         tagParts.push('order:score')
       } else if (options.sort === 'random') {
@@ -276,15 +249,18 @@ export class RealApiService {
 
       // Danbooru returns direct array of posts
       if (Array.isArray(response.data)) {
-        const validPosts = response.data.filter((post: any) => 
-          (post.file_url || post.large_file_url) && post.preview_file_url
-        ).map((post: any) => {
+        const validPosts = response.data.filter((post: any) => {
+          return post.file_url && post.media_asset
+        }).map((post: any) => {
           const allTags = (post.tag_string || '').split(' ').filter(Boolean)
           return {
             id: post.id,
-            preview_url: post.preview_file_url,
-            sample_url: post.large_file_url || post.file_url,
-            file_url: post.file_url || post.large_file_url,
+            preview_url: post.media_asset?.variants?.find((v: any) => v.type === '180x180')?.url || 
+                         post.media_asset?.variants?.find((v: any) => v.type === '360x360')?.url ||
+                         post.file_url,
+            sample_url: post.media_asset?.variants?.find((v: any) => v.type === '720x720')?.url || 
+                        post.large_file_url || post.file_url,
+            file_url: post.file_url,
             score: post.score || 0,
             rating: this.mapDanbooruRating(post.rating),
             tags: allTags,
@@ -338,115 +314,6 @@ export class RealApiService {
     return 'questionable' // Default fallback
   }
 
-  private async fetchGelbooruPosts(config: ApiConfig, options: any): Promise<BooruPost[]> {
-    const params = new URLSearchParams({
-      limit: (options.limit || 20).toString(),
-      pid: ((options.page || 1) - 1).toString()
-    })
-
-    // Build tags array for Gelbooru
-    const tagParts: string[] = []
-    
-    // Add base tags
-    if (options.tags) {
-      tagParts.push(options.tags)
-    }
-
-    // Add sort parameter for Gelbooru
-    if (options.sort) {
-      if (options.sort === 'score') {
-        tagParts.push('sort:score')
-      } else if (options.sort === 'random') {
-        tagParts.push('sort:random')
-      } else if (options.sort === 'recent') {
-        tagParts.push('sort:id:desc')
-      }
-    }
-
-    // Add rating filter
-    if (options.rating) {
-      if (options.rating === 'safe') {
-        tagParts.push('rating:safe')
-      } else if (options.rating === 'mature') {
-        tagParts.push('rating:questionable')
-      } else if (options.rating === 'explicit') {
-        tagParts.push('rating:explicit')
-      }
-    }
-
-    // Add quality/score filter
-    if (options.quality) {
-      tagParts.push(`score:${options.quality}`)
-    }
-
-    // Map category to appropriate tags for Gelbooru (legacy support)
-    if (options.category) {
-      const categoryTagMap: Record<string, string> = {
-        'Top posts': 'sort:score',
-        'Trending posts': 'sort:score',
-        'Animated (video)': 'animated',
-        'Overwatch': 'overwatch',
-        'Genshin Impact': 'genshin_impact'
-      }
-      const tags = categoryTagMap[options.category] || options.category.toLowerCase().replace(/\s+/g, '_')
-      if (tags) {
-        tagParts.push(tags)
-      }
-    }
-
-    // Add combined tags to params
-    if (tagParts.length > 0) {
-      params.append('tags', tagParts.join(' ').replace(/\s+/g, '+'))
-    }
-
-    // Try without authentication first (for public access)
-    let url = `${config.baseUrl}${config.endpoints.posts}&${params.toString()}`
-    
-    console.log(`Fetching from Gelbooru (public): ${url}`)
-    
-    try {
-      const response = await axios.get(url, {
-        headers: config.headers,
-        timeout: 15000
-      })
-
-      console.log(`Gelbooru response status: ${response.status}`)
-
-      // Handle both array response and object with post array
-      let posts = response.data
-      if (response.data && response.data.post) {
-        posts = response.data.post
-      }
-
-      if (Array.isArray(posts)) {
-        const validPosts = posts.filter((post: any) => 
-          post.preview_url && post.file_url
-        ).map((post: any) => ({
-          id: post.id,
-          preview_url: post.preview_url,
-          sample_url: post.sample_url || post.file_url,
-          file_url: post.file_url,
-          score: post.score || 0,
-          rating: post.rating || 'safe',
-          tags: typeof post.tags === 'string' ? post.tags.split(' ') : (post.tags || []),
-          width: post.width || 800,
-          height: post.height || 600
-        }))
-        
-        console.log(`Found ${validPosts.length} valid posts from Gelbooru`)
-        return validPosts
-      }
-
-      return []
-    } catch (error: any) {
-      if (error.response?.status === 401) {
-        console.warn('Gelbooru requires API authentication. Public access denied.')
-        // Could implement API key auth here if needed in future
-        return []
-      }
-      throw error
-    }
-  }
 
   private async fetchE621Posts(config: ApiConfig, options: any): Promise<BooruPost[]> {
     const params = new URLSearchParams({
@@ -555,189 +422,7 @@ export class RealApiService {
     return []
   }
 
-  private async fetchXbooruPosts(config: ApiConfig, options: any): Promise<BooruPost[]> {
-    const params = new URLSearchParams({
-      limit: (options.limit || 20).toString(),
-      pid: ((options.page || 1) - 1).toString()
-    })
 
-    // Build tags array for Xbooru
-    const tagParts: string[] = []
-    
-    // Add base tags
-    if (options.tags) {
-      tagParts.push(options.tags)
-    }
-
-    // Add sort parameter for Xbooru (uses Gelbooru-like format)
-    if (options.sort) {
-      if (options.sort === 'score') {
-        tagParts.push('sort:score')
-      } else if (options.sort === 'random') {
-        tagParts.push('sort:random')
-      } else if (options.sort === 'recent') {
-        tagParts.push('sort:id:desc')
-      }
-    }
-
-    // Add rating filter
-    if (options.rating) {
-      if (options.rating === 'safe') {
-        tagParts.push('rating:safe')
-      } else if (options.rating === 'mature') {
-        tagParts.push('rating:questionable')
-      } else if (options.rating === 'explicit') {
-        tagParts.push('rating:explicit')
-      }
-    }
-
-    // Add quality/score filter
-    if (options.quality) {
-      tagParts.push(`score:${options.quality}`)
-    }
-
-    // Map category to appropriate tags for Xbooru (legacy support)
-    if (options.category) {
-      const categoryTagMap: Record<string, string> = {
-        'Top posts': 'sort:score',
-        'Trending posts': 'sort:score',
-        'Animated (video)': 'animated',
-        'Overwatch': 'overwatch',
-        'Genshin Impact': 'genshin_impact'
-      }
-      const tags = categoryTagMap[options.category] || options.category.toLowerCase().replace(/\s+/g, '_')
-      if (tags) {
-        tagParts.push(tags)
-      }
-    }
-
-    // Add combined tags to params
-    if (tagParts.length > 0) {
-      params.append('tags', tagParts.join(' '))
-    }
-
-    const url = `${config.baseUrl}${config.endpoints.posts}&${params.toString()}`
-    
-    console.log(`Fetching from Xbooru: ${url}`)
-    
-    const response = await axios.get(url, {
-      headers: config.headers,
-      timeout: 15000
-    })
-
-    console.log(`Xbooru response status: ${response.status}`)
-
-    if (Array.isArray(response.data)) {
-      const validPosts = response.data.filter((post: any) => 
-        post.preview_url && post.file_url
-      ).map((post: any) => ({
-        id: post.id,
-        preview_url: post.preview_url,
-        sample_url: post.sample_url || post.file_url,
-        file_url: post.file_url,
-        score: post.score || 0,
-        rating: post.rating || 'safe',
-        tags: typeof post.tags === 'string' ? post.tags.split(' ') : (post.tags || []),
-        width: post.width || 800,
-        height: post.height || 600
-      }))
-      
-      console.log(`Found ${validPosts.length} valid posts from Xbooru`)
-      return validPosts
-    }
-
-    return []
-  }
-
-  private async fetchPahealPosts(config: ApiConfig, options: any): Promise<BooruPost[]> {
-    // Build tag string for Paheal (different API format)
-    let tag = ''
-    
-    // Note: Paheal has limited sort/filter options compared to other APIs
-    // It primarily supports basic tag searching
-    
-    if (options.tags) {
-      tag = options.tags
-    } else if (options.category) {
-      const categoryTagMap: Record<string, string> = {
-        'Top posts': '*',  // All posts
-        'Trending posts': '*',  // All posts
-        'Animated (video)': 'animated',
-        'Overwatch': 'overwatch',
-        'Genshin Impact': 'genshin_impact'
-      }
-      tag = categoryTagMap[options.category] || options.category.toLowerCase().replace(/\s+/g, '_')
-    } else {
-      tag = '*'  // All posts by default
-    }
-
-    // Paheal doesn't support complex sort/rating filters in URL params like other boorus
-    // It uses a simpler /tag/page URL structure
-    const page = options.page || 1
-    const url = `${config.baseUrl}${config.endpoints.posts}/${encodeURIComponent(tag)}/${page}`
-    
-    console.log(`Fetching from Paheal HTML: ${url}`)
-    
-    try {
-      const response = await axios.get(url, {
-        headers: config.headers,
-        timeout: 15000
-      })
-
-      console.log(`Paheal response status: ${response.status}`)
-
-      const $ = cheerio.load(response.data)
-      const posts: BooruPost[] = []
-
-      // Parse HTML to extract post information
-      $('.shm-thumb').each((index, element) => {
-        try {
-          const $element = $(element)
-          const $link = $element.find('a')
-          const $img = $element.find('img')
-          
-          if ($link.length && $img.length) {
-            const postUrl = $link.attr('href')
-            const thumbnailUrl = $img.attr('src')
-            const title = $img.attr('title') || ''
-            
-            // Extract post ID from URL
-            const postIdMatch = postUrl?.match(/\/post\/view\/(\d+)/)
-            const postId = postIdMatch ? postIdMatch[1] : Math.random().toString()
-            
-            // Convert thumbnail URL to full image URL
-            let fullImageUrl = thumbnailUrl
-            if (thumbnailUrl && thumbnailUrl.includes('_thumbs/')) {
-              fullImageUrl = thumbnailUrl.replace('_thumbs/', '/').replace(/\/thumb_[^\/]*\./, '/.')
-            }
-            
-            if (thumbnailUrl && fullImageUrl) {
-              posts.push({
-                id: postId,
-                preview_url: thumbnailUrl.startsWith('http') ? thumbnailUrl : `https://rule34.paheal.net${thumbnailUrl}`,
-                sample_url: fullImageUrl.startsWith('http') ? fullImageUrl : `https://rule34.paheal.net${fullImageUrl}`,
-                file_url: fullImageUrl.startsWith('http') ? fullImageUrl : `https://rule34.paheal.net${fullImageUrl}`,
-                score: 0, // Paheal doesn't show scores on listing page
-                rating: 'explicit', // Most paheal content is explicit
-                tags: title.toLowerCase().split(' ').slice(0, 5), // Extract tags from title
-                width: 800,
-                height: 600
-              })
-            }
-          }
-        } catch (err) {
-          console.warn('Error parsing Paheal post:', err)
-        }
-      })
-      
-      console.log(`Found ${posts.length} valid posts from Paheal HTML parsing`)
-      return posts.slice(0, options.limit || 20)
-      
-    } catch (error) {
-      console.error('Error fetching Paheal HTML:', error)
-      return []
-    }
-  }
 
   private async fetchE6aiPosts(config: ApiConfig, options: any): Promise<BooruPost[]> {
     const params = new URLSearchParams({
@@ -866,32 +551,44 @@ export class RealApiService {
     }
   }
 
-  private async fetchRule34XxxPosts(config: ApiConfig, options: any): Promise<BooruPost[]> {
+  private async fetchYanderePosts(config: ApiConfig, options: any): Promise<BooruPost[]> {
     const params = new URLSearchParams({
       limit: (options.limit || 20).toString(),
-      pid: ((options.page || 1) - 1).toString()
+      page: (options.page || 1).toString()
     })
 
-    // Build tags array for Rule34.xxx
+    // Build tags array for Yande.re (uses space-separated tags)
     const tagParts: string[] = []
     
     // Add base tags
     if (options.tags) {
-      tagParts.push(options.tags)
+      // Handle special tags for Yande.re
+      let processedTags = options.tags
+      
+      // Convert E621-style order tags to Yande.re format
+      if (processedTags.includes('order:score')) {
+        processedTags = processedTags.replace('order:score', 'order:score')
+      } else if (processedTags.includes('order:rank')) {
+        processedTags = processedTags.replace('order:rank', 'order:popular')
+      } else if (processedTags.includes('order:id_desc')) {
+        processedTags = processedTags.replace('order:id_desc', 'order:id_desc')
+      }
+      
+      tagParts.push(processedTags)
     }
 
-    // Add sort parameter for Rule34.xxx (uses similar format to Gelbooru)
-    if (options.sort) {
+    // Add sort parameter for Yande.re
+    if (options.sort && !options.tags?.includes('order:')) {
       if (options.sort === 'score') {
-        tagParts.push('sort:score')
+        tagParts.push('order:score')
       } else if (options.sort === 'random') {
-        tagParts.push('sort:random')
+        tagParts.push('order:random')
       } else if (options.sort === 'recent') {
-        tagParts.push('sort:date')
+        tagParts.push('order:id_desc')
       }
     }
 
-    // Add rating filter
+    // Add rating filter for Yande.re
     if (options.rating) {
       if (options.rating === 'safe') {
         tagParts.push('rating:safe')
@@ -902,38 +599,14 @@ export class RealApiService {
       }
     }
 
-    // Add quality/score filter
-    if (options.quality) {
-      tagParts.push(`score:${options.quality}`)
-    }
-
-    // Map category to appropriate tags for Rule34.xxx (legacy support)
-    if (options.category) {
-      const categoryTagMap: Record<string, string> = {
-        'Top posts': 'sort:score',
-        'Trending posts': 'sort:score',
-        'Animated (video)': 'animated',
-        'Overwatch': 'overwatch',
-        'Genshin Impact': 'genshin_impact',
-        'Pokemon': 'pokemon',
-        'Naruto': 'naruto',
-        'Gay': 'yaoi',
-        'Lesbian': 'yuri'
-      }
-      const tags = categoryTagMap[options.category] || options.category.toLowerCase().replace(/\s+/g, '_')
-      if (tags) {
-        tagParts.push(tags)
-      }
-    }
-
     // Add combined tags to params
     if (tagParts.length > 0) {
       params.append('tags', tagParts.join(' '))
     }
 
-    const url = `${config.baseUrl}${config.endpoints.posts}&${params.toString()}`
+    const url = `${config.baseUrl}${config.endpoints.posts}?${params.toString()}`
     
-    console.log(`Fetching from Rule34.xxx: ${url}`)
+    console.log(`Fetching from Yande.re: ${url}`)
 
     try {
       const response = await axios.get(url, {
@@ -941,51 +614,49 @@ export class RealApiService {
         timeout: 15000
       })
 
-      console.log(`Rule34.xxx response status: ${response.status}`)
+      console.log(`Yande.re response status: ${response.status}`)
 
-      // Check if response is an error message about authentication
-      if (typeof response.data === 'string' && response.data.includes('Missing authentication')) {
-        console.warn('Rule34.xxx requires authentication. API access may be restricted.')
-        return []
-      }
-
-      // Handle both array response and object with post array
-      let posts = response.data
-      if (response.data && response.data.post) {
-        posts = response.data.post
-      }
-
-      if (Array.isArray(posts)) {
-        const validPosts = posts.filter((post: any) => 
+      if (Array.isArray(response.data)) {
+        const validPosts = response.data.filter((post: any) => 
           post.preview_url && post.file_url
         ).map((post: any) => ({
           id: post.id,
           preview_url: post.preview_url,
-          sample_url: post.sample_url || post.file_url,
+          sample_url: post.sample_url || post.jpeg_url || post.file_url,
           file_url: post.file_url,
-          score: parseInt(post.score || '0'),
-          rating: this.mapRating(post.rating || 'explicit'),
-          tags: typeof post.tags === 'string' ? post.tags.split(' ') : (post.tags || []),
-          width: parseInt(post.width || '800'),
-          height: parseInt(post.height || '600')
+          score: post.score || 0,
+          rating: this.mapYandereRating(post.rating || 's'),
+          tags: typeof post.tags === 'string' ? post.tags.split(' ') : [],
+          width: post.width || 800,
+          height: post.height || 600
         }))
         
-        console.log(`Found ${validPosts.length} valid posts from Rule34.xxx`)
+        console.log(`Found ${validPosts.length} valid posts from Yande.re`)
         return validPosts
       }
 
       return []
     } catch (error: any) {
-      if (error.response?.status === 403) {
-        console.warn('Rule34.xxx access forbidden. May need different approach or authentication.')
-      } else if (error.response?.status === 401) {
-        console.warn('Rule34.xxx requires authentication for API access.')
-      }
-      console.error('Error fetching Rule34.xxx posts:', error.message)
+      console.error('Error fetching Yande.re posts:', error.message)
       return []
     }
   }
 
+  private mapYandereRating(rating: string): string {
+    switch (rating.toLowerCase()) {
+      case 's':
+      case 'safe':
+        return 'safe'
+      case 'q':
+      case 'questionable':
+        return 'questionable'
+      case 'e':
+      case 'explicit':
+        return 'explicit'
+      default:
+        return 'safe'
+    }
+  }
 
   public async getPopularTags(source: string): Promise<Array<{name: string, count: number}>> {
     const cacheKey = `popular-tags:${source}`

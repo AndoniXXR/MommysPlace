@@ -20,6 +20,7 @@ interface Domain {
 interface PostData {
   id: string
   file_url: string
+  sample_url?: string
   preview_url: string
   tags: string[]
 }
@@ -51,17 +52,18 @@ export default function DomainSection({ domain }: DomainSectionProps) {
   useEffect(() => {
     const fetchCategoryPosts = async () => {
       const newCategoryPosts: {[key: string]: PostData[]} = {}
+      const usedPostIds = new Set<string>() // Track used post IDs to avoid duplicates
       
       for (const category of domain.categories) {
         try {
           // Add timestamp to get fresh data on page reload
           const timestamp = Date.now()
           const url = category.tag 
-            ? `http://localhost:3003/api/gallery/${domain.name}/feed?tags=${encodeURIComponent(category.tag)}&limit=1&t=${timestamp}`
-            : `http://localhost:3003/api/gallery/${domain.name}/feed?limit=1&t=${timestamp}`
+            ? `http://localhost:3003/api/gallery/${domain.name}/feed?tags=${encodeURIComponent(category.tag)}&limit=5&t=${timestamp}`
+            : `http://localhost:3003/api/gallery/${domain.name}/feed?limit=5&t=${timestamp}`
           
-          // Create cache key for this specific request
-          const cacheKey = `${domain.name}-${category.tag || 'general'}-${Math.floor(timestamp / 60000)}` // Cache per minute
+          // Create cache key for this specific request (include tag to avoid cross-contamination)
+          const cacheKey = `${domain.name}-${category.tag || 'general'}-${category.name}-${Math.floor(timestamp / 300000)}` // Cache per 5 minutes
           
           // Check if request is already in progress or cached
           let requestPromise = globalCache.get(cacheKey)
@@ -72,25 +74,35 @@ export default function DomainSection({ domain }: DomainSectionProps) {
               if (response.ok) {
                 const data = await response.json()
                 if (data.success && data.data && data.data.length > 0) {
-                  return data.data[0]
+                  return data.data // Return all posts, not just the first one
                 }
               }
-              return null
+              return []
             }).catch(error => {
               console.error(`Error fetching ${category.name} for ${domain.name}:`, error)
-              return null
+              return []
             })
             
             globalCache.set(cacheKey, requestPromise)
             
-            // Clean up cache after 2 minutes
+            // Clean up cache after 10 minutes
             setTimeout(() => {
               globalCache.delete(cacheKey)
-            }, 120000)
+            }, 600000)
           }
           
-          const post = await requestPromise
-          newCategoryPosts[category.name] = post ? [post] : []
+          const posts = await requestPromise as PostData[]
+          
+          // Find a unique post that hasn't been used yet
+          const uniquePost = posts.find(post => !usedPostIds.has(post.id))
+          
+          if (uniquePost) {
+            usedPostIds.add(uniquePost.id)
+            newCategoryPosts[category.name] = [uniquePost]
+          } else {
+            // If no unique post found, use the first available (fallback)
+            newCategoryPosts[category.name] = posts.length > 0 ? [posts[0]] : []
+          }
           
         } catch (error) {
           console.error(`Error fetching ${category.name} for ${domain.name}:`, error)
@@ -107,7 +119,7 @@ export default function DomainSection({ domain }: DomainSectionProps) {
 
   return (
     <div className="mb-10 flex justify-center">
-      <div className="w-[628px]">
+      <div className="w-[870px]">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-7 h-7 bg-dark-card border border-dark-hover flex items-center justify-center text-sm font-medium text-text-secondary p-1">
             {domain.isIcon ? (
@@ -131,7 +143,7 @@ export default function DomainSection({ domain }: DomainSectionProps) {
           <h3 className="text-lg font-medium text-text-primary">{domain.displayName}</h3>
         </div>
 
-        <div className="grid grid-cols-5 gap-2">
+        <div className="flex justify-between gap-2">
           {domain.categories.map((category, index) => {
             const posts = categoryPosts[category.name] || []
             const post = posts[0]
@@ -139,11 +151,11 @@ export default function DomainSection({ domain }: DomainSectionProps) {
             return (
               <div
                 key={index}
-                className="group cursor-pointer card-hover"
+                className="group cursor-pointer card-hover flex-shrink-0"
                 style={{ animationDelay: `${index * 0.1}s` }}
                 onClick={() => handleCategoryClick(category)}
               >
-                <div className="aspect-[4/5] bg-dark-card overflow-hidden mb-2 relative border border-dark-hover">
+                <div className="w-[170px] h-[245px] bg-dark-card overflow-hidden mb-2 relative border border-dark-hover">
                   {loading ? (
                     <div 
                       className={`w-full h-full bg-gradient-to-br ${
@@ -164,10 +176,16 @@ export default function DomainSection({ domain }: DomainSectionProps) {
                   ) : post ? (
                     <div className="w-full h-full relative">
                       <img 
-                        src={post.preview_url} 
+                        src={post.sample_url || post.preview_url} 
                         alt={category.name}
                         className="w-full h-full object-cover"
                         onError={(e) => {
+                          // Try preview_url if sample_url fails
+                          if (e.currentTarget.src !== post.preview_url && post.preview_url) {
+                            e.currentTarget.src = post.preview_url
+                            return
+                          }
+                          // If both fail, show fallback
                           e.currentTarget.style.display = 'none'
                           const fallback = e.currentTarget.parentElement?.querySelector('.fallback-gradient') as HTMLElement
                           if (fallback) fallback.style.display = 'flex'

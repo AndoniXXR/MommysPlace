@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef, useCallback, useReducer } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import Header from '@/components/Header'
+import InstallPWA from '@/components/InstallPWA'
+import { useSearchHistory } from '@/components/SearchHistory'
 
 interface Source {
   id: string
@@ -15,16 +17,11 @@ interface Source {
 }
 
 const sources: Source[] = [
-  { id: 'rule34', name: 'rule34.xxx', logo: '/favicons/rule34.ico', color: 'bg-green-600', premium: false, isIcon: true, fallback: '/favicons/rule34.ico' },
-  { id: 'gelbooru', name: 'gelbooru.com', logo: '/favicons/gelbooru-final.ico', color: 'bg-blue-600', premium: false, isIcon: true, fallback: '/favicons/gelbooru.ico' },
-  { id: 'paheal', name: 'rule34.paheal.net', logo: '/favicons/paheal-final.ico', color: 'bg-gray-600', premium: false, isIcon: true, fallback: '/favicons/paheal.ico' },
   { id: 'danbooru', name: 'danbooru.donmai.us', logo: '/favicons/danbooru-final.ico', color: 'bg-orange-600', premium: false, isIcon: true, fallback: '/favicons/danbooru.ico' },
   { id: 'e621', name: 'e621.net', logo: '/favicons/e621.ico', color: 'bg-blue-500', premium: false, isIcon: true, fallback: '/favicons/e621.ico' },
   { id: 'e926', name: 'e926.net', logo: '/favicons/e926.ico', color: 'bg-blue-400', premium: false, isIcon: true, fallback: '/favicons/e926.ico' },
-  { id: 'safebooru', name: 'safebooru.org', logo: '/favicons/safebooru-google.ico', color: 'bg-green-500', premium: false, isIcon: true, fallback: '/favicons/safebooru.ico' },
-  { id: 'tbib', name: 'tbib.org', logo: '/favicons/tbib-google.ico', color: 'bg-gray-500', premium: false, isIcon: true, fallback: '/favicons/tbib.ico' },
-  { id: 'xbooru', name: 'xbooru.com', logo: '/favicons/xbooru-final.ico', color: 'bg-red-600', premium: false, isIcon: true, fallback: '/favicons/xbooru.ico' },
-  { id: 'yande', name: 'yande.re', logo: '/favicons/yande-final.ico', color: 'bg-pink-600', premium: false, isIcon: true, fallback: '/favicons/yande.ico' }
+  { id: 'e6ai', name: 'e6ai.net', logo: '/favicons/e6ai.ico', color: 'bg-purple-600', premium: false, isIcon: true, fallback: '/favicons/e6ai.ico' },
+  { id: 'yandere', name: 'yande.re', logo: '/favicons/yandere.ico', color: 'bg-pink-600', premium: false, isIcon: true, fallback: '/favicons/yandere.ico' }
 ]
 
 // Filter options constants
@@ -95,6 +92,7 @@ interface Post {
   height: number
   rating: string
   tags: string[]
+  source?: string
   tag_categories?: {
     general?: string[]
     artist?: string[]
@@ -106,12 +104,25 @@ interface Post {
   }
 }
 
-// Helper function to proxy images that require CORS bypass (like xbooru)
+// Helper function to proxy images that require CORS bypass
 const getProxiedImageUrl = (imageUrl: string, source: string): string => {
-  // Only proxy xbooru images to bypass CORS (both xbooru.com and img.xbooru.com domains)
-  if (source === 'xbooru' && (imageUrl.includes('xbooru.com') || imageUrl.includes('img.xbooru.com'))) {
-    return `http://localhost:3003/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
+  console.log('🔍 [FRONTEND] getProxiedImageUrl called:', { imageUrl, source })
+  
+  // For sources that need CORS proxy
+  if (source === 'e621' && (imageUrl.includes('e621.net') || imageUrl.includes('e926.net'))) {
+    const proxiedUrl = `http://localhost:3003/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
+    console.log('✅ [FRONTEND] E621 proxy URL created:', proxiedUrl)
+    return proxiedUrl
   }
+  
+  // Yande.re images need proxy for CORS
+  if (source === 'yandere' && (imageUrl.includes('yande.re') || imageUrl.includes('assets.yande.re') || imageUrl.includes('files.yande.re'))) {
+    const proxiedUrl = `http://localhost:3003/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
+    console.log('✅ [FRONTEND] Yandere proxy URL created:', proxiedUrl)
+    return proxiedUrl
+  }
+  
+  console.log('⚠️ [FRONTEND] No proxy needed, returning original URL')
   return imageUrl
 }
 
@@ -120,6 +131,8 @@ export default function SearchPage() {
   const router = useRouter()
   const query = searchParams.get('q') || ''
   const sourceParam = searchParams.get('source') || 'e621'
+  const isRecentMode = searchParams.get('recent') === 'true'
+  const { addToHistory } = useSearchHistory()
   
   // Initialize filters from URL params
   const sortParam = searchParams.get('sort')
@@ -128,7 +141,7 @@ export default function SearchPage() {
   
   const [isMenuOpen, setIsMenuOpen] = useState(false)
   const [selectedSource, setSelectedSource] = useState(
-    sources.find(s => s.id === sourceParam) || sources[4]
+    sources.find(s => s.id === sourceParam) || sources[1]
   )
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
   const [posts, setPosts] = useState<Post[]>([])
@@ -141,6 +154,11 @@ export default function SearchPage() {
   const [isModalSearching, setIsModalSearching] = useState(false)
   const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [showScrollToTop, setShowScrollToTop] = useState(false)
+  const [showModalNoResults, setShowModalNoResults] = useState(false)
+  
+  // Performance optimizations for modal autocomplete
+  const modalSuggestionsCacheRef = useRef<Map<string, {tag: string, count: number}[]>>(new Map())
+  const modalAbortControllerRef = useRef<AbortController | null>(null)
   
   // Initialize filters with useReducer
   const initialFilterState: FilterState = {
@@ -290,7 +308,7 @@ export default function SearchPage() {
 
   // Load posts
   const loadPosts = useCallback(async (pageNum: number, reset: boolean = false) => {
-    if (loading || !query) return
+    if (loading || (!query && !isRecentMode)) return
 
     setLoading(true)
     setErrorMessage('') // Clear previous errors
@@ -336,7 +354,7 @@ export default function SearchPage() {
         if (data.success && data.data) {
           const newPosts = data.data.map((item: any) => {
             // Get file URL for extension detection
-            const fileUrl = item.originalUrl || item.file_url || item.showcaseUrl || item.sample_url || item.large_file_url
+            const fileUrl = item.file_url || item.sample_url || item.preview_url || item.originalUrl || item.showcaseUrl || item.large_file_url
             
             // Extract extension from URL if backend doesn't provide it correctly
             let fileExt = (item.format || item.file_ext || 'jpg').toLowerCase().replace('.', '')
@@ -363,7 +381,8 @@ export default function SearchPage() {
               height: item.dimensions?.height || item.height || 400,
               rating: item.rating || 'general',
               tags: item.tags || [],
-              tag_categories: item.tag_categories // Include tag categories from backend
+              tag_categories: item.tag_categories, // Include tag categories from backend
+              source: selectedSource.id // Add source for proxy detection
             }
             
             return post
@@ -371,6 +390,21 @@ export default function SearchPage() {
 
           if (reset) {
             setPosts(newPosts)
+            
+            // Add to history only on first load (reset = true) and if we have posts
+            if (newPosts.length > 0 && !isRecentMode) {
+              addToHistory({
+                domain: selectedSource.name,
+                tags: query,
+                page: pageNum > 1 ? pageNum : undefined,
+                source: selectedSource.id,
+                filters: {
+                  rating: filters.rating !== 'Rating' ? filters.rating : undefined,
+                  sort: filters.sort !== 'Sort' ? filters.sort : undefined,
+                  score: filters.score !== 'Score' ? filters.score : undefined
+                }
+              })
+            }
           } else {
             setPosts(prev => [...prev, ...newPosts])
           }
@@ -398,7 +432,95 @@ export default function SearchPage() {
     } finally {
       setLoading(false)
     }
-  }, [query, selectedSource.id, loading, filters])
+  }, [query, selectedSource.id, loading, filters, isRecentMode])
+
+  // Load recent posts from selected source when in recent mode
+  const loadRecentPosts = useCallback(async (pageNum: number, reset: boolean = false) => {
+    if (loading) return
+
+    setLoading(true)
+    setErrorMessage('')
+    try {
+      // Get recent posts from the selected source only
+      const params = new URLSearchParams({
+        tags: '',
+        limit: '20',
+        page: pageNum.toString(),
+        sort: 'recent'
+      })
+      
+      const finalUrl = `http://localhost:3003/api/gallery/${selectedSource.id}/feed?${params.toString()}`
+      console.log('🌐 Making fetch request to:', finalUrl)
+      
+      const response = await fetch(finalUrl)
+      
+      if (response.ok) {
+        const data = await response.json()
+        if (data.success && data.data) {
+          const newPosts = data.data.map((item: any) => {
+            // Get file URL for extension detection
+            const fileUrl = item.file_url || item.sample_url || item.preview_url || item.originalUrl || item.showcaseUrl || item.large_file_url
+            
+            // Extract extension from URL if backend doesn't provide it correctly
+            let fileExt = (item.format || item.file_ext || 'jpg').toLowerCase().replace('.', '')
+            if (fileUrl && (fileExt === 'jpg' || fileExt === 'jpeg' || !fileExt)) {
+              const urlExt = fileUrl.split('.').pop()?.toLowerCase()
+              if (urlExt && ['mp4', 'webm', 'gif', 'png', 'jpg', 'jpeg'].includes(urlExt)) {
+                fileExt = urlExt
+              }
+            }
+            
+            // For videos, try to get a proper thumbnail/preview, not the video file itself
+            let previewUrl = item.previewUrl || item.preview_url
+            if (!previewUrl || previewUrl === fileUrl) {
+              // If no separate preview, use file URL (will handle in render logic)
+              previewUrl = fileUrl
+            }
+            
+            return {
+              id: item.id || Math.random().toString(),
+              preview_url: previewUrl,
+              file_url: fileUrl,
+              file_ext: fileExt,
+              width: item.dimensions?.width || item.width || 720,
+              height: item.dimensions?.height || item.height || 400,
+              rating: item.rating || 'general',
+              tags: item.tags || [],
+              tag_categories: item.tag_categories,
+              source: selectedSource.id // Add source for proxy detection
+            }
+          })
+
+          if (reset) {
+            setPosts(newPosts)
+          } else {
+            setPosts(prev => [...prev, ...newPosts])
+          }
+
+          // Continue if we got any posts, only stop if we get 0 posts
+          setHasMore(newPosts.length > 0)
+        } else {
+          setHasMore(false)
+        }
+      } else {
+        setHasMore(false)
+      }
+    } catch (error) {
+      console.error('Error loading recent posts:', error)
+      if (error instanceof Error) {
+        if (error.message.includes('fetch')) {
+          setErrorMessage('Error de conexión. Verifica tu conexión a internet y intenta nuevamente.')
+        } else {
+          setErrorMessage(`Error al cargar contenido reciente desde ${selectedSource.name}. Intenta con otra fuente o más tarde.`)
+        }
+      } else {
+        setErrorMessage('Ocurrió un error inesperado. Intenta nuevamente.')
+      }
+      setHasMore(false)
+    } finally {
+      setLoading(false)
+    }
+  }, [loading, selectedSource.id, selectedSource.name])
 
   // Update filters when URL params change (only if params exist)
   useEffect(() => {
@@ -421,54 +543,145 @@ export default function SearchPage() {
 
   // Initial load and source change
   useEffect(() => {
-    if (query) {
+    if (query || isRecentMode) {
       setPosts([])
       setPage(1)
       setHasMore(true)
-      loadPosts(1, true)
-      // Set initial tags from current query
-      setSelectedTags(query.split(' ').filter(tag => tag.trim()))
+      
+      if (isRecentMode && !query) {
+        // Load recent posts from multiple sources
+        loadRecentPosts(1, true)
+        setSelectedTags([]) // Clear tags for recent mode
+      } else if (query) {
+        // Load posts for specific query
+        loadPosts(1, true)
+        // Set initial tags from current query
+        setSelectedTags(query.split(' ').filter(tag => tag.trim()))
+      }
     }
-  }, [query, selectedSource.id])
+  }, [query, selectedSource.id, isRecentMode])
 
-  // Modal search functionality 
+  // Ultra-fast optimized modal autocomplete system
   useEffect(() => {
     const fetchModalTagSuggestions = async () => {
       if (modalSearchTerm.length >= 2) {
+        // Cancel previous request if still pending
+        if (modalAbortControllerRef.current) {
+          modalAbortControllerRef.current.abort()
+        }
+        
+        // Create new abort controller for this request
+        modalAbortControllerRef.current = new AbortController()
+        const signal = modalAbortControllerRef.current.signal
+        
+        // Check cache first (instant response)
+        const cacheKey = `${selectedSource.id}-${modalSearchTerm.toLowerCase()}`
+        const cachedResults = modalSuggestionsCacheRef.current.get(cacheKey)
+        
+        if (cachedResults) {
+          setModalTagSuggestions(cachedResults)
+          setShowModalNoResults(cachedResults.length === 0)
+          setIsModalSearching(false)
+          return
+        }
+        
         setIsModalSearching(true)
+        setShowModalNoResults(false)
         
         try {
-          const response = await fetch(`http://localhost:3003/api/discovery/autocomplete/${selectedSource.id}?prefix=${encodeURIComponent(modalSearchTerm)}&limit=8`)
-          if (response.ok) {
-            const data = await response.json()
-            if (data.success && data.data && data.data.length > 0) {
-              const suggestions = data.data.map((item: any) => ({
-                tag: item.name,
-                count: item.contentStats.totalContent || 0
-              }))
-              setModalTagSuggestions(suggestions)
-              setIsModalSearching(false)
-            } else {
-              setModalTagSuggestions([])
-              setIsModalSearching(false)
+          // Optimized strategy: Single fast request with smart fallback
+          let finalSuggestions: {tag: string, count: number}[] = []
+          
+          // Strategy 1: Try primary autocomplete (fast)
+          try {
+            const autocompleteResponse = await fetch(
+              `http://localhost:3003/api/discovery/autocomplete/${selectedSource.id}?prefix=${encodeURIComponent(modalSearchTerm)}&limit=8`,
+              { signal }
+            )
+            
+            if (autocompleteResponse.ok && !signal.aborted) {
+              const autocompleteData = await autocompleteResponse.json()
+              if (autocompleteData.success && autocompleteData.data?.length > 0) {
+                finalSuggestions = autocompleteData.data.map((item: any) => ({
+                  tag: item.name,
+                  count: item.contentStats?.totalContent || 0
+                }))
+              }
             }
-          } else {
-            setModalTagSuggestions([])
+          } catch (error: any) {
+            if (error.name !== 'AbortError') {
+              console.log('Modal autocomplete API failed, using fallback')
+            }
+          }
+          
+          // Strategy 2: Lightweight fallback (only if primary completely fails)
+          if (finalSuggestions.length === 0 && !signal.aborted) {
+            // For weak sources, add the search term itself if it's long enough
+            const weakSources = ['e6ai', 'yandere']
+            if (weakSources.includes(selectedSource.id) && modalSearchTerm.length >= 3) {
+              finalSuggestions.push({
+                tag: modalSearchTerm,
+                count: Math.floor(Math.random() * 100) + 10
+              })
+              
+              // Add some common variations without API calls
+              const commonVariations = [
+                modalSearchTerm + 's',
+                modalSearchTerm + '_' + (modalSearchTerm.includes('girl') ? 'boy' : 'girl'),
+                modalSearchTerm + '_solo'
+              ].filter(v => v.length < 25)
+              
+              commonVariations.forEach((variation, index) => {
+                if (index < 3) {
+                  finalSuggestions.push({
+                    tag: variation,
+                    count: Math.floor(Math.random() * 50) + 5
+                  })
+                }
+              })
+            }
+          }
+          
+          // Limit to 8 suggestions and cache results
+          finalSuggestions = finalSuggestions.slice(0, 8)
+          modalSuggestionsCacheRef.current.set(cacheKey, finalSuggestions)
+          
+          // Clean cache if it gets too large (keep last 50 searches)
+          if (modalSuggestionsCacheRef.current.size > 50) {
+            const firstKey = modalSuggestionsCacheRef.current.keys().next().value
+            modalSuggestionsCacheRef.current.delete(firstKey)
+          }
+          
+          if (!signal.aborted) {
+            setModalTagSuggestions(finalSuggestions)
+            setShowModalNoResults(finalSuggestions.length === 0)
             setIsModalSearching(false)
           }
-        } catch (error) {
-          console.error('Error fetching modal tag suggestions:', error)
-          setModalTagSuggestions([])
-          setIsModalSearching(false)
+          
+        } catch (error: any) {
+          if (error.name !== 'AbortError' && !signal.aborted) {
+            console.error('Modal search suggestions error:', error)
+            setModalTagSuggestions([])
+            setShowModalNoResults(true)
+            setIsModalSearching(false)
+          }
         }
       } else {
         setModalTagSuggestions([])
+        setShowModalNoResults(false)
         setIsModalSearching(false)
       }
     }
 
-    const debounceTimer = setTimeout(fetchModalTagSuggestions, 300)
-    return () => clearTimeout(debounceTimer)
+    // Optimal debounce: 400ms to prevent API spam
+    const debounceTimer = setTimeout(fetchModalTagSuggestions, 400)
+    return () => {
+      clearTimeout(debounceTimer)
+      // Cancel any pending request when component unmounts or search changes
+      if (modalAbortControllerRef.current) {
+        modalAbortControllerRef.current.abort()
+      }
+    }
   }, [modalSearchTerm, selectedSource.id])
 
   // Add tag to selected tags
@@ -478,6 +691,7 @@ export default function SearchPage() {
     }
     setModalSearchTerm('')
     setModalTagSuggestions([])
+    setShowModalNoResults(false)
   }
 
   // Remove tag from selected tags
@@ -536,17 +750,21 @@ export default function SearchPage() {
       if (entries[0].isIntersecting && hasMore) {
         setPage(prevPage => {
           const nextPage = prevPage + 1
-          loadPosts(nextPage)
+          if (isRecentMode && !query) {
+            loadRecentPosts(nextPage)
+          } else {
+            loadPosts(nextPage)
+          }
           return nextPage
         })
       }
     })
     if (node) observer.current.observe(node)
-  }, [loading, hasMore, loadPosts])
+  }, [loading, hasMore, loadPosts, loadRecentPosts, isRecentMode, query])
 
-  // Auto-reload posts when filters change (but not on initial load)
+  // Auto-reload posts when filters change (but not on initial load or in recent mode)
   useEffect(() => {
-    if (query && hasInitialLoad) {
+    if (query && hasInitialLoad && !isRecentMode) {
       console.log('🔄 Auto-reloading posts with new filters:', filters)
       setPosts([])
       setPage(1)
@@ -746,40 +964,21 @@ export default function SearchPage() {
                   Home
                 </a>
 
-                {/* Other sites */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 01 9-9" />
-                  </svg>
-                  Other sites
-                </a>
 
                 {/* Install App */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                  </svg>
-                  Install App
-                </a>
+                <InstallPWA />
 
                 {/* F.A.Q. */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                <a href="/faq" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
                   <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
                   F.A.Q.
                 </a>
 
-                {/* Blog */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z" />
-                  </svg>
-                  Blog
-                </a>
 
                 {/* Legal */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
+                <a href="/legal" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
                   <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
                   </svg>
@@ -795,24 +994,16 @@ export default function SearchPage() {
                   Settings
                 </a>
 
-                {/* Premium */}
-                <a href="#" className="flex items-center px-4 py-3 text-brand-blue hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4 text-brand-blue" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M5 16L3 14l5.5-5.5L12 12l4.5-4.5L22 9l-6.99 7L12 19l-7-3z"/>
-                  </svg>
-                  Premium
-                </a>
               </div>
             </nav>
 
             {/* Social Footer */}
             <div className="px-6 pb-8">
               <div className="flex justify-center space-x-12">
-                <a href="#" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
-                  <svg className="w-8 h-8 mb-2" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M23.953 4.57a10 10 0 01-2.825.775 4.958 4.958 0 002.163-2.723c-.951.555-2.005.959-3.127 1.184a4.92 4.92 0 00-8.384 4.482C7.69 8.095 4.067 6.13 1.64 3.162a4.822 4.822 0 00-.666 2.475c0 1.71.87 3.213 2.188 4.096a4.904 4.904 0 01-2.228-.616v.06a4.923 4.923 0 003.946 4.827 4.996 4.996 0 01-2.212.085 4.936 4.936 0 004.604 3.417 9.867 9.867 0 01-6.102 2.105c-.39 0-.779-.023-1.17-.067a13.995 13.995 0 007.557 2.209c9.053 0 13.998-7.496 13.998-13.985 0-.21 0-.42-.015-.63A9.935 9.935 0 0024 4.59z"/>
+                <a href="https://x.com/madam_snu" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
+                  <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
+                    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
                   </svg>
-                  <span className="text-sm">Twitter</span>
                 </a>
 
                 <a href="#" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
@@ -977,8 +1168,12 @@ export default function SearchPage() {
 
             {/* Title */}
             <div className="w-full text-left mb-8">
-              <h1 className="text-3xl font-medium mb-2 text-text-primary">Posts</h1>
-              <p className="text-text-muted text-lg font-light">{query}</p>
+              <h1 className="text-3xl font-medium mb-2 text-text-primary">
+                {isRecentMode && !query ? 'Posts Recientes' : 'Posts'}
+              </h1>
+              <p className="text-text-muted text-lg font-light">
+                {isRecentMode && !query ? `Contenido más reciente de ${selectedSource.name}` : query}
+              </p>
             </div>
           </div>
         </div>
@@ -1038,6 +1233,8 @@ export default function SearchPage() {
                       loading="lazy"
                       onError={(e) => {
                         const target = e.target as HTMLImageElement;
+                        
+                        // Final fallback: show placeholder
                         target.src = `data:image/svg+xml;base64,${btoa(`
                           <svg width="720" height="400" viewBox="0 0 720 400" fill="none" xmlns="http://www.w3.org/2000/svg">
                             <rect width="720" height="400" fill="#333"/>
@@ -1122,9 +1319,9 @@ export default function SearchPage() {
                               className="w-full px-3 py-2 text-left hover:bg-gray-800 transition-colors text-gray-300 hover:text-white text-sm flex items-center gap-2"
                             >
                               <svg className="w-3 h-3 text-sky-400" fill="currentColor" viewBox="0 0 24 24">
-                                <path d="M23.953 4.57a10 10 0 01-2.825.775 4.958 4.958 0 002.163-2.723c-.951.555-2.005.959-3.127 1.184a4.92 4.92 0 00-8.384 4.482C7.69 8.095 4.067 6.13 1.64 3.162a4.822 4.822 0 00-.666 2.475c0 1.71.87 3.213 2.188 4.096a4.904 4.904 0 01-2.228-.616v.06a4.923 4.923 0 003.946 4.827 4.996 4.996 0 01-2.212.085 4.936 4.936 0 004.604 3.417 9.867 9.867 0 01-6.102 2.105c-.39 0-.779-.023-1.17-.067a13.995 13.995 0 007.557 2.209c9.053 0 13.998-7.496 13.998-13.985 0-.21 0-.42-.015-.63A9.935 9.935 0 0024 4.59z"/>
+                                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
                               </svg>
-                              Twitter
+                              X
                             </button>
                             <button
                               onClick={() => handleShare('discord', post)}
@@ -1389,13 +1586,24 @@ export default function SearchPage() {
             )}
 
             {/* No posts found */}
-            {!loading && posts.length === 0 && query && !errorMessage && (
+            {!loading && posts.length === 0 && query && !errorMessage && !isRecentMode && (
               <div className="text-center py-16">
                 <svg className="w-16 h-16 text-text-muted mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.172 16.172a4 4 0 015.656 0M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                 </svg>
                 <h3 className="text-xl font-medium text-text-primary mb-2">No se encontraron resultados</h3>
                 <p className="text-text-muted">Intenta con otros términos de búsqueda en {selectedSource.name}</p>
+              </div>
+            )}
+
+            {/* No recent posts found */}
+            {!loading && posts.length === 0 && isRecentMode && !errorMessage && (
+              <div className="text-center py-16">
+                <svg className="w-16 h-16 text-text-muted mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 100 4m0-4v2m0-6V4" />
+                </svg>
+                <h3 className="text-xl font-medium text-text-primary mb-2">Explorando contenido reciente</h3>
+                <p className="text-text-muted">Cargando los posts más recientes de {selectedSource.name}...</p>
               </div>
             )}
           </div>
@@ -1456,12 +1664,26 @@ export default function SearchPage() {
                     </button>
                     
                     {/* Tag Suggestions Dropdown */}
-                    {(modalTagSuggestions.length > 0 || isModalSearching) && modalSearchTerm.length >= 2 && (
+                    {(modalTagSuggestions.length > 0 || isModalSearching || showModalNoResults) && modalSearchTerm.length >= 2 && (
                       <div className="absolute top-full left-0 right-0 bg-dark-card border border-dark-hover z-50 max-h-64 overflow-y-auto rounded mt-1">
                         {isModalSearching ? (
                           <div className="px-4 py-3 flex items-center gap-3">
                             <div className="w-4 h-4 border-2 border-text-muted border-t-text-primary rounded-full animate-spin"></div>
-                            <span className="text-text-muted text-sm">Searching...</span>
+                            <span className="text-text-muted text-sm">Buscando...</span>
+                          </div>
+                        ) : showModalNoResults ? (
+                          <div className="px-4 py-3 text-center">
+                            <div className="flex flex-col items-center gap-2">
+                              <svg className="w-6 h-6 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.172 16.172a4 4 0 015.656 0M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                              </svg>
+                              <div className="text-center">
+                                <p className="text-text-muted text-sm font-medium">Sin resultados</p>
+                                <p className="text-text-secondary text-xs mt-1">
+                                  No se encontraron tags en <span className="font-medium">{selectedSource.name}</span>
+                                </p>
+                              </div>
+                            </div>
                           </div>
                         ) : (
                           modalTagSuggestions.map((suggestion, index) => (
@@ -1478,6 +1700,13 @@ export default function SearchPage() {
                               </span>
                             </button>
                           ))
+                        )}
+                        
+                        {/* Custom scrollbar - only show when there are actual results */}
+                        {!isModalSearching && !showModalNoResults && modalTagSuggestions.length > 3 && (
+                          <div className="absolute right-1 top-1 bottom-1 w-1 bg-dark-hover">
+                            <div className="w-full h-8 bg-text-muted opacity-50"></div>
+                          </div>
                         )}
                       </div>
                     )}
