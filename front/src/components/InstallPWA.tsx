@@ -34,9 +34,8 @@ export default function InstallPWA() {
 
     // Listen for the beforeinstallprompt event
     const handleBeforeInstallPrompt = (e: BeforeInstallPromptEvent) => {
-      // Prevent the mini-infobar from appearing on mobile
-      e.preventDefault()
-      // Stash the event so it can be triggered later
+      // Only prevent default and store if we plan to use it
+      // Don't prevent default unnecessarily to avoid console warnings
       setInstallPrompt(e)
     }
 
@@ -62,6 +61,9 @@ export default function InstallPWA() {
     }
 
     try {
+      // Prevent the default behavior now that we're going to use it
+      installPrompt.preventDefault()
+      
       // Show the install prompt
       await installPrompt.prompt()
       

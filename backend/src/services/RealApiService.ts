@@ -1,6 +1,7 @@
 import axios from 'axios'
 import NodeCache from 'node-cache'
 import * as cheerio from 'cheerio'
+import { circuitBreaker } from './CircuitBreakerService'
 
 interface BooruPost {
   id: number | string
@@ -35,6 +36,7 @@ interface ApiConfig {
 export class RealApiService {
   private cache: NodeCache
   private lastRequestTime: Map<string, number>
+  private requestQueue: Map<string, Promise<BooruPost[]>>
 
   private configs: Record<string, ApiConfig> = {
     'danbooru': {
@@ -101,6 +103,7 @@ export class RealApiService {
   constructor() {
     this.cache = new NodeCache({ stdTTL: 3600, checkperiod: 300 }) // 1 hour cache
     this.lastRequestTime = new Map()
+    this.requestQueue = new Map() // Prevent duplicate concurrent requests
   }
 
   private async rateLimit(source: string): Promise<void> {
@@ -130,10 +133,18 @@ export class RealApiService {
   } = {}): Promise<BooruPost[]> {
     console.log('🔍 RealApiService.fetchPosts called with options:', JSON.stringify(options, null, 2))
     const cacheKey = `posts:${source}:${JSON.stringify(options)}`
+    
+    // Check cache first
     const cached = this.cache.get<BooruPost[]>(cacheKey)
     if (cached) {
-      console.log(`Cache hit for ${cacheKey}`)
+      console.log(`✅ Cache hit for ${cacheKey}`)
       return cached
+    }
+
+    // Check if same request is already in progress (deduplication)
+    if (this.requestQueue.has(cacheKey)) {
+      console.log(`🔄 Request already in progress, waiting for result: ${cacheKey}`)
+      return await this.requestQueue.get(cacheKey)!
     }
 
     const config = this.configs[source]
@@ -141,35 +152,93 @@ export class RealApiService {
       throw new Error(`Unsupported source: ${source}`)
     }
 
-    try {
-      await this.rateLimit(source)
-      
-      let posts: BooruPost[] = []
-      
-      console.log(`Fetching real data from ${source} API for category: ${options.category}`)
-      
-      if (source === 'danbooru') {
-        posts = await this.fetchDanbooruPosts(config, options)
-      } else if (source === 'e6ai') {
-        posts = await this.fetchE6aiPosts(config, options)
-      } else if (source === 'e621') {
-        posts = await this.fetchE621Posts(config, options)
-      } else if (source === 'e926') {
-        posts = await this.fetchE621Posts(config, options)
-      } else if (source === 'yandere') {
-        posts = await this.fetchYanderePosts(config, options)
-      }
+    // Create the promise and add it to queue
+    const requestPromise = this.executeRequestWithRetry(source, config, options, cacheKey)
+    this.requestQueue.set(cacheKey, requestPromise)
 
-      // Cache the results
-      this.cache.set(cacheKey, posts)
-      console.log(`Fetched ${posts.length} real posts from ${source}`)
-      
+    try {
+      const posts = await requestPromise
       return posts
-    } catch (error) {
-      console.warn(`Failed to fetch from ${source}:`, error)
-      // Return empty array instead of fake data
-      return []
+    } finally {
+      // Remove from queue when done (success or failure)
+      this.requestQueue.delete(cacheKey)
     }
+  }
+
+  private async executeRequestWithRetry(source: string, config: ApiConfig, options: any, cacheKey: string, maxRetries: number = 3): Promise<BooruPost[]> {
+    let lastError: any
+    
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        await this.rateLimit(source)
+        
+        let posts: BooruPost[] = []
+        
+        console.log(`📡 Fetching real data from ${source} API (attempt ${attempt}/${maxRetries})`)
+        
+        // Use circuit breaker for external API calls
+        posts = await circuitBreaker.execute(
+          `api-${source}`,
+          async () => {
+            if (source === 'danbooru') {
+              return await this.fetchDanbooruPosts(config, options)
+            } else if (source === 'e6ai') {
+              return await this.fetchE6aiPosts(config, options)
+            } else if (source === 'e621') {
+              return await this.fetchE621Posts(config, options)
+            } else if (source === 'e926') {
+              return await this.fetchE621Posts(config, options)
+            } else if (source === 'yandere') {
+              return await this.fetchYanderePosts(config, options)
+            }
+            return []
+          },
+          // Fallback to empty array when circuit is open
+          async () => {
+            console.log(`💾 Using fallback (empty array) for ${source} due to circuit breaker`)
+            return []
+          }
+        )
+
+        // Cache the results with intelligent TTL
+        const ttl = this.getIntelligentTTL(options)
+        this.cache.set(cacheKey, posts, ttl)
+        console.log(`✅ Fetched ${posts.length} real posts from ${source} (cached for ${ttl}s)`)
+        
+        return posts
+      } catch (error: any) {
+        lastError = error
+        console.warn(`⚠️ Attempt ${attempt}/${maxRetries} failed for ${source}:`, error.message)
+        
+        // If it's a rate limit error, wait longer
+        if (error.response?.status === 429 || error.response?.status === 409) {
+          const waitTime = Math.pow(2, attempt) * 1000 // Exponential backoff: 2s, 4s, 8s
+          console.log(`⏳ Rate limited, waiting ${waitTime}ms before retry...`)
+          await new Promise(resolve => setTimeout(resolve, waitTime))
+        } else if (attempt < maxRetries) {
+          // For other errors, shorter wait
+          await new Promise(resolve => setTimeout(resolve, 1000 * attempt))
+        }
+      }
+    }
+
+    console.error(`❌ All ${maxRetries} attempts failed for ${source}:`, lastError?.message)
+    return [] // Return empty array instead of throwing
+  }
+
+  private getIntelligentTTL(options: any): number {
+    // More popular/common searches get longer cache times
+    const baseTTL = 3600 // 1 hour
+    
+    // Popular tags and sorts cache longer
+    const popularTags = ['pokemon', 'anime', 'furry', 'dragon', 'cat', 'dog']
+    const isPopularTag = options.tags && popularTags.some(tag => options.tags.toLowerCase().includes(tag))
+    
+    if (isPopularTag) return baseTTL * 2 // 2 hours
+    if (options.sort === 'score' || options.sort === 'recent') return baseTTL * 1.5 // 1.5 hours
+    if (options.page && options.page > 5) return baseTTL * 0.5 // 30 minutes for deep pages
+    
+    return baseTTL
   }
 
   private async fetchDanbooruPosts(config: ApiConfig, options: any): Promise<BooruPost[]> {

@@ -59,8 +59,8 @@ export default function DomainSection({ domain }: DomainSectionProps) {
           // Add timestamp to get fresh data on page reload
           const timestamp = Date.now()
           const url = category.tag 
-            ? `http://localhost:3003/api/gallery/${domain.name}/feed?tags=${encodeURIComponent(category.tag)}&limit=5&t=${timestamp}`
-            : `http://localhost:3003/api/gallery/${domain.name}/feed?limit=5&t=${timestamp}`
+            ? `http://localhost:8081/api/gallery/${domain.name}/feed?tags=${encodeURIComponent(category.tag)}&limit=5&t=${timestamp}`
+            : `http://localhost:8081/api/gallery/${domain.name}/feed?limit=5&t=${timestamp}`
           
           // Create cache key for this specific request (include tag to avoid cross-contamination)
           const cacheKey = `${domain.name}-${category.tag || 'general'}-${category.name}-${Math.floor(timestamp / 300000)}` // Cache per 5 minutes

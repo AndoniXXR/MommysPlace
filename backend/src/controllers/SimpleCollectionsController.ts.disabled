@@ -1,0 +1,154 @@
+import { Request, Response } from 'express'
+import { getDatabase } from '../database/Database'
+
+export class SimpleCollectionsController {
+  private db = getDatabase()
+
+  // ULTRA-SIMPLE: Direct database query with zero caching
+  public getUserCollections = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { userId } = req.params
+      const timestamp = Date.now()
+      
+      console.log(`🔥 [ULTRA-SIMPLE] Fresh query at ${new Date().toISOString()} for user: ${userId}`)
+
+      // STEP 1: Get collections directly from database
+      const collections = await this.db.all(
+        'SELECT * FROM collections WHERE user_id = ? ORDER BY created_at DESC',
+        [userId]
+      )
+
+      console.log(`🔥 [ULTRA-SIMPLE] Found ${collections.length} collections in database`)
+
+      const result = []
+
+      // STEP 2: For each collection, get items directly from database
+      for (const collection of collections) {
+        console.log(`🔥 [ULTRA-SIMPLE] Getting items for collection: ${collection.name}`)
+        
+        const items = await this.db.all(`
+          SELECT * FROM collection_items 
+          WHERE collection_id = ? 
+          ORDER BY position ASC, added_at DESC
+        `, [collection.id])
+
+        console.log(`🔥 [ULTRA-SIMPLE] Found ${items.length} items for ${collection.name}`)
+
+        // Format items simply
+        const formattedItems = items.map((item: any) => ({
+          id: item.id,
+          postId: item.original_post_id,
+          title: `Post ${item.original_post_id}`,
+          thumbnailUrl: item.preview_url,
+          source: item.source_api,
+          addedAt: item.added_at,
+          originalPostId: item.original_post_id,
+          sourceApi: item.source_api,
+          fileUrl: item.file_url,
+          previewUrl: item.preview_url,
+          position: item.position
+        }))
+
+        result.push({
+          id: collection.id,
+          name: collection.name,
+          description: collection.description,
+          items: formattedItems,
+          itemCount: formattedItems.length,
+          createdAt: collection.created_at,
+          updatedAt: collection.updated_at
+        })
+      }
+
+      console.log(`🔥 [ULTRA-SIMPLE] Returning ${result.length} collections with fresh data`)
+
+      // EXTREME anti-cache headers
+      res.set({
+        'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0, s-maxage=0',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+        'Last-Modified': new Date().toUTCString(),
+        'ETag': `"${timestamp}"`,
+        'X-Timestamp': timestamp.toString(),
+        'X-Fresh': 'true',
+        'X-Direct-DB': 'true'
+      })
+
+      res.json({
+        success: true,
+        data: result,
+        timestamp,
+        fresh: true,
+        cached: false,
+        source: 'direct-database',
+        pagination: {
+          page: 1,
+          limit: 50,
+          total: result.length,
+          totalPages: 1
+        }
+      })
+
+    } catch (error) {
+      console.error('🚨 [ULTRA-SIMPLE] Database error:', error)
+      res.status(500).json({
+        success: false,
+        error: 'Database error',
+        message: error instanceof Error ? error.message : 'Unknown error'
+      })
+    }
+  }
+
+  public addToCollection = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { id: collectionId } = req.params
+      const { mediaId, postData, source } = req.body
+      const timestamp = Date.now()
+
+      console.log(`🔥 [ULTRA-SIMPLE] Adding item ${mediaId} to collection ${collectionId}`)
+
+      // Get next position
+      const maxPosition = await this.db.get(
+        'SELECT MAX(position) as max_pos FROM collection_items WHERE collection_id = ?',
+        [collectionId]
+      )
+      const nextPosition = ((maxPosition as any)?.max_pos || -1) + 1
+
+      // Insert item directly
+      await this.db.run(`
+        INSERT INTO collection_items (
+          collection_id, original_post_id, source_api, file_url, preview_url,
+          sample_url, width, height, file_ext, score, rating, position, added_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      `, [
+        collectionId, mediaId, source, 
+        postData.file_url, postData.preview_url, postData.sample_url,
+        postData.width, postData.height, postData.file_ext,
+        postData.score, postData.rating, nextPosition
+      ])
+
+      // Update collection count
+      await this.db.run(
+        'UPDATE collections SET item_count = item_count + 1, updated_at = datetime("now") WHERE id = ?',
+        [collectionId]
+      )
+
+      console.log(`🔥 [ULTRA-SIMPLE] Successfully added item ${mediaId} to collection`)
+
+      res.json({
+        success: true,
+        message: 'Item added successfully',
+        timestamp,
+        fresh: true
+      })
+
+    } catch (error) {
+      console.error('🚨 [ULTRA-SIMPLE] Add error:', error)
+      res.status(500).json({
+        success: false,
+        error: 'Failed to add item',
+        message: error instanceof Error ? error.message : 'Unknown error'
+      })
+    }
+  }
+}

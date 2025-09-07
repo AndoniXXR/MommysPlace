@@ -77,7 +77,7 @@ export class UserService {
     return this.getUserById(userId)
   }
 
-  async authenticateUser(usernameOrEmail: string, password: string): Promise<{ user: User; tokens: AuthTokens }> {
+  async authenticateUser(usernameOrEmail: string, password: string, rememberMe: boolean = false): Promise<{ user: User; tokens: AuthTokens }> {
     const userRow = await this.db.get(
       'SELECT * FROM users WHERE username = ? OR email = ?',
       [usernameOrEmail, usernameOrEmail]
@@ -93,7 +93,7 @@ export class UserService {
     }
 
     const user = this.mapUserRow(userRow as any)
-    const tokens = await this.generateTokens(user.id)
+    const tokens = await this.generateTokens(user.id, rememberMe)
 
 
     return { user, tokens }
@@ -168,25 +168,34 @@ export class UserService {
     })
   }
 
-  private async generateTokens(userId: string): Promise<AuthTokens> {
+  async generateTokens(userId: string, rememberMe: boolean = false): Promise<AuthTokens> {
+    // Different expiration times based on rememberMe
+    const accessTokenExpiry = rememberMe ? '7d' : config.security.jwt.expiresIn // 7 days vs 1 hour
+    const refreshTokenExpiry = rememberMe ? '30d' : config.security.jwt.refreshExpiresIn // 30 days vs 7 days
+    const sessionExpiry = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000 // 30 days vs 7 days
+    
     const accessToken = jwt.sign(
-      { userId, type: 'access' } as any,
+      { userId, type: 'access', rememberMe } as any,
       config.security.jwt.secret as any,
-      { expiresIn: config.security.jwt.expiresIn } as any
+      { expiresIn: accessTokenExpiry } as any
     )
 
     const refreshToken = jwt.sign(
-      { userId, type: 'refresh' } as any,
+      { userId, type: 'refresh', rememberMe } as any,
       config.security.jwt.secret as any,
-      { expiresIn: config.security.jwt.refreshExpiresIn } as any
+      { expiresIn: refreshTokenExpiry } as any
     )
 
     const sessionId = uuidv4()
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() // 7 days
+    const expiresAt = new Date(Date.now() + sessionExpiry).toISOString().slice(0, 19).replace('T', ' ') // MySQL format
+
+    // Create hash of access token for session tracking
+    const crypto = require('crypto')
+    const accessTokenHash = crypto.createHash('sha256').update(accessToken).digest('hex')
 
     await this.db.run(
-      'INSERT INTO user_sessions (id, user_id, token, expires_at) VALUES (?, ?, ?, ?)',
-      [sessionId, userId, refreshToken, expiresAt]
+      'INSERT INTO user_sessions (id, user_id, expires_at, refresh_token, access_token_hash) VALUES (?, ?, ?, ?, ?)',
+      [sessionId, userId, expiresAt, refreshToken, accessTokenHash]
     )
 
     return {
@@ -203,18 +212,9 @@ export class UserService {
         throw new Error('Invalid token type')
       }
 
-      const session = await this.db.get(
-        'SELECT * FROM user_sessions WHERE token = ? AND expires_at > datetime("now")',
-        [refreshToken]
-      )
-
-      if (!session) {
-        throw new Error('Invalid refresh token')
-      }
-
-      await this.db.run('DELETE FROM user_sessions WHERE token = ?', [refreshToken])
-
-      return this.generateTokens((session as any).user_id)
+      // For refresh tokens, we just validate the JWT and generate new tokens
+      // No need to check database sessions for refresh tokens
+      return this.generateTokens(payload.userId)
     } catch (error) {
       throw new Error('Invalid refresh token')
     }
@@ -284,7 +284,7 @@ export class UserService {
       username: row.username,
       email: row.email,
       avatarUrl: row.avatar_url,
-      preferences: JSON.parse(row.preferences || '{}'),
+      preferences: typeof row.preferences === 'object' ? row.preferences : JSON.parse(row.preferences || '{}'),
       createdAt: row.created_at,
       updatedAt: row.updated_at
     }

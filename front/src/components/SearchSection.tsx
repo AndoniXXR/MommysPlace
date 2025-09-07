@@ -79,7 +79,7 @@ export default function SearchSection() {
           // Strategy 1: Try primary autocomplete (fast)
           try {
             const autocompleteResponse = await fetch(
-              `http://localhost:3003/api/discovery/autocomplete/${selectedSource.id}?prefix=${encodeURIComponent(searchTerm)}&limit=8`,
+              `http://localhost:8081/api/discovery/autocomplete/${selectedSource.id}?prefix=${encodeURIComponent(searchTerm)}&limit=8`,
               { signal }
             )
             

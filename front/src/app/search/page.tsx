@@ -1,10 +1,15 @@
 'use client'
 
-import { useState, useEffect, useRef, useCallback, useReducer } from 'react'
+import { useState, useEffect, useRef, useCallback, useReducer, useMemo } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import Header from '@/components/Header'
 import InstallPWA from '@/components/InstallPWA'
+import AppLayout from '@/components/AppLayout'
 import { useSearchHistory } from '@/components/SearchHistory'
+import UnauthenticatedModal from '@/components/UnauthenticatedModal'
+import BookmarkSuccessModal from '@/components/BookmarkSuccessModal'
+import BookmarkDuplicateModal from '@/components/BookmarkDuplicateModal'
+import { useAuth } from '@/contexts/AuthContext'
 
 interface Source {
   id: string
@@ -70,7 +75,6 @@ type FilterAction =
   | { type: 'SET_SCORE'; payload: string }
 
 const filterReducer = (state: FilterState, action: FilterAction): FilterState => {
-  console.log('🔄 Filter reducer called:', action.type, action.payload)
   switch (action.type) {
     case 'SET_SORT':
       return { ...state, sort: action.payload }
@@ -106,23 +110,18 @@ interface Post {
 
 // Helper function to proxy images that require CORS bypass
 const getProxiedImageUrl = (imageUrl: string, source: string): string => {
-  console.log('🔍 [FRONTEND] getProxiedImageUrl called:', { imageUrl, source })
-  
   // For sources that need CORS proxy
   if (source === 'e621' && (imageUrl.includes('e621.net') || imageUrl.includes('e926.net'))) {
-    const proxiedUrl = `http://localhost:3003/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
-    console.log('✅ [FRONTEND] E621 proxy URL created:', proxiedUrl)
+    const proxiedUrl = `http://localhost:8081/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
     return proxiedUrl
   }
   
   // Yande.re images need proxy for CORS
   if (source === 'yandere' && (imageUrl.includes('yande.re') || imageUrl.includes('assets.yande.re') || imageUrl.includes('files.yande.re'))) {
-    const proxiedUrl = `http://localhost:3003/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
-    console.log('✅ [FRONTEND] Yandere proxy URL created:', proxiedUrl)
+    const proxiedUrl = `http://localhost:8081/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
     return proxiedUrl
   }
   
-  console.log('⚠️ [FRONTEND] No proxy needed, returning original URL')
   return imageUrl
 }
 
@@ -156,9 +155,20 @@ export default function SearchPage() {
   const [showScrollToTop, setShowScrollToTop] = useState(false)
   const [showModalNoResults, setShowModalNoResults] = useState(false)
   
+  // Bookmark modal states
+  const [showUnauthenticatedModal, setShowUnauthenticatedModal] = useState(false)
+  const [showBookmarkSuccess, setShowBookmarkSuccess] = useState(false)
+  const [showBookmarkDuplicate, setShowBookmarkDuplicate] = useState(false)
+  const [bookmarkedPostTitle, setBookmarkedPostTitle] = useState('')
+  
+  // Auth context
+  const { isAuthenticated, user, tokens } = useAuth()
+  
   // Performance optimizations for modal autocomplete
   const modalSuggestionsCacheRef = useRef<Map<string, {tag: string, count: number}[]>>(new Map())
   const modalAbortControllerRef = useRef<AbortController | null>(null)
+  const loadPostsAbortControllerRef = useRef<AbortController | null>(null)
+  const loadRecentPostsAbortControllerRef = useRef<AbortController | null>(null)
   
   // Initialize filters with useReducer
   const initialFilterState: FilterState = {
@@ -197,6 +207,7 @@ export default function SearchPage() {
   const observer = useRef<IntersectionObserver>()
   const dropdownRef = useRef<HTMLDivElement>(null)
   const tagsContainerRef = useRef<HTMLDivElement>(null)
+  const scrollDebounceTimer = useRef<NodeJS.Timeout | null>(null)
 
   // Prevent body scrolling when menu or modal is open
   useEffect(() => {
@@ -213,7 +224,7 @@ export default function SearchPage() {
 
   // Track filter state changes
   useEffect(() => {
-    console.log('🎯 Filter state changed:', filters)
+    // Filter state changed
   }, [filters])
 
   // Close dropdown when clicking outside
@@ -292,10 +303,21 @@ export default function SearchPage() {
     return () => window.removeEventListener('scroll', handleScroll)
   }, [])
 
-  // Scroll to top function
-  const scrollToTop = () => {
+  // Scroll to top function (memoized to prevent re-renders)
+  const scrollToTop = useCallback(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' })
-  }
+  }, [])
+
+  // Handle source selection (memoized)
+  const handleSourceChange = useCallback((source: Source) => {
+    setSelectedSource(source)
+    router.push(`/search?q=${encodeURIComponent(query)}&source=${source.id}`)
+  }, [query, router])
+
+  // Handle filter changes (memoized)
+  const handleFilterChange = useCallback((filterType: 'sort' | 'rating' | 'score', value: string) => {
+    dispatch({ type: filterType === 'sort' ? 'SET_SORT' : filterType === 'rating' ? 'SET_RATING' : 'SET_SCORE', payload: value })
+  }, [dispatch])
 
   // Sync selectedSource with URL params (for browser back/forward navigation)
   useEffect(() => {
@@ -306,9 +328,36 @@ export default function SearchPage() {
     }
   }, [searchParams, selectedSource.id, sources])
 
+  // Memoized filter options to prevent unnecessary re-renders
+  const sortOptions = useMemo(() => SORT_OPTIONS, [])
+  const ratingOptions = useMemo(() => RATING_OPTIONS, [])
+  const scoreOptions = useMemo(() => SCORE_OPTIONS, [])
+
+  // Memoized sources array
+  const memoizedSources = useMemo(() => sources, [])
+
+  // Memoized filtered posts count and stats
+  const postsStats = useMemo(() => {
+    return {
+      totalPosts: posts.length,
+      hasVideos: posts.some(post => ['mp4', 'webm'].includes(post.file_ext)),
+      hasPosts: posts.length > 0,
+      uniqueSources: new Set(posts.map(p => p.source)).size
+    }
+  }, [posts])
+
   // Load posts
   const loadPosts = useCallback(async (pageNum: number, reset: boolean = false) => {
     if (loading || (!query && !isRecentMode)) return
+
+    // Cancel any existing request
+    if (loadPostsAbortControllerRef.current) {
+      loadPostsAbortControllerRef.current.abort()
+    }
+
+    // Create new abort controller for this request
+    loadPostsAbortControllerRef.current = new AbortController()
+    const signal = loadPostsAbortControllerRef.current.signal
 
     setLoading(true)
     setErrorMessage('') // Clear previous errors
@@ -321,33 +370,31 @@ export default function SearchPage() {
       })
 
       // Add sort filter
-      const sortOption = SORT_OPTIONS.find(opt => opt.id === filters.sort)
+      const sortOption = sortOptions.find(opt => opt.id === filters.sort)
       if (sortOption && sortOption.apiValue) {
         params.append('sort', sortOption.apiValue)
       }
 
       // Add rating filter
-      const ratingOption = RATING_OPTIONS.find(opt => opt.id === filters.rating)
+      const ratingOption = ratingOptions.find(opt => opt.id === filters.rating)
       if (ratingOption && ratingOption.apiValue) {
         params.append('rating', ratingOption.apiValue)
       }
 
       // Add score filter
-      const scoreOption = SCORE_OPTIONS.find(opt => opt.id === filters.score)
+      const scoreOption = scoreOptions.find(opt => opt.id === filters.score)
       if (scoreOption && scoreOption.apiValue) {
         params.append('quality', scoreOption.apiValue)
       }
 
-      const finalUrl = `http://localhost:3003/api/gallery/${selectedSource.id}/feed?${params.toString()}`
-      console.log('🌐 Making fetch request to:', finalUrl)
-      console.log('📋 Current filter states:', {
-        filters,
-        foundSortOption: SORT_OPTIONS.find(opt => opt.id === filters.sort),
-        foundRatingOption: RATING_OPTIONS.find(opt => opt.id === filters.rating),
-        foundScoreOption: SCORE_OPTIONS.find(opt => opt.id === filters.score)
-      })
+      const finalUrl = `http://localhost:8081/api/gallery/${selectedSource.id}/feed?${params.toString()}`
       
-      const response = await fetch(finalUrl)
+      const response = await fetch(finalUrl, { 
+        signal,
+        headers: {
+          'Content-Type': 'application/json'
+        }
+      })
       
       if (response.ok) {
         const data = await response.json()
@@ -406,7 +453,13 @@ export default function SearchPage() {
               })
             }
           } else {
-            setPosts(prev => [...prev, ...newPosts])
+            // Deduplicate posts by ID to prevent duplicates
+            setPosts(prev => {
+              const existingIds = new Set(prev.map(post => post.id))
+              const uniqueNewPosts = newPosts.filter(post => !existingIds.has(post.id))
+              
+              return [...prev, ...uniqueNewPosts]
+            })
           }
 
           // Continue if we got any posts, only stop if we get 0 posts
@@ -418,6 +471,11 @@ export default function SearchPage() {
         setHasMore(false)
       }
     } catch (error) {
+      // Don't set error state if request was cancelled
+      if (error instanceof Error && error.name === 'AbortError') {
+        return
+      }
+      
       console.error('Error loading posts:', error)
       if (error instanceof Error) {
         if (error.message.includes('fetch')) {
@@ -432,11 +490,20 @@ export default function SearchPage() {
     } finally {
       setLoading(false)
     }
-  }, [query, selectedSource.id, loading, filters, isRecentMode])
+  }, [query, selectedSource.id, loading, filters, isRecentMode, sortOptions, ratingOptions, scoreOptions])
 
   // Load recent posts from selected source when in recent mode
   const loadRecentPosts = useCallback(async (pageNum: number, reset: boolean = false) => {
     if (loading) return
+
+    // Cancel any existing request
+    if (loadRecentPostsAbortControllerRef.current) {
+      loadRecentPostsAbortControllerRef.current.abort()
+    }
+
+    // Create new abort controller for this request
+    loadRecentPostsAbortControllerRef.current = new AbortController()
+    const signal = loadRecentPostsAbortControllerRef.current.signal
 
     setLoading(true)
     setErrorMessage('')
@@ -449,10 +516,14 @@ export default function SearchPage() {
         sort: 'recent'
       })
       
-      const finalUrl = `http://localhost:3003/api/gallery/${selectedSource.id}/feed?${params.toString()}`
-      console.log('🌐 Making fetch request to:', finalUrl)
+      const finalUrl = `http://localhost:8081/api/gallery/${selectedSource.id}/feed?${params.toString()}`
       
-      const response = await fetch(finalUrl)
+      const response = await fetch(finalUrl, { 
+        signal,
+        headers: {
+          'Content-Type': 'application/json'
+        }
+      })
       
       if (response.ok) {
         const data = await response.json()
@@ -494,7 +565,13 @@ export default function SearchPage() {
           if (reset) {
             setPosts(newPosts)
           } else {
-            setPosts(prev => [...prev, ...newPosts])
+            // Deduplicate posts by ID to prevent duplicates in recent mode
+            setPosts(prev => {
+              const existingIds = new Set(prev.map(post => post.id))
+              const uniqueNewPosts = newPosts.filter((post: any) => !existingIds.has(post.id))
+              
+              return [...prev, ...uniqueNewPosts]
+            })
           }
 
           // Continue if we got any posts, only stop if we get 0 posts
@@ -506,6 +583,11 @@ export default function SearchPage() {
         setHasMore(false)
       }
     } catch (error) {
+      // Don't set error state if request was cancelled
+      if (error instanceof Error && error.name === 'AbortError') {
+        return
+      }
+      
       console.error('Error loading recent posts:', error)
       if (error instanceof Error) {
         if (error.message.includes('fetch')) {
@@ -595,7 +677,7 @@ export default function SearchPage() {
           // Strategy 1: Try primary autocomplete (fast)
           try {
             const autocompleteResponse = await fetch(
-              `http://localhost:3003/api/discovery/autocomplete/${selectedSource.id}?prefix=${encodeURIComponent(modalSearchTerm)}&limit=8`,
+              `http://localhost:8081/api/discovery/autocomplete/${selectedSource.id}?prefix=${encodeURIComponent(modalSearchTerm)}&limit=8`,
               { signal }
             )
             
@@ -610,7 +692,7 @@ export default function SearchPage() {
             }
           } catch (error: any) {
             if (error.name !== 'AbortError') {
-              console.log('Modal autocomplete API failed, using fallback')
+              // API failed, using fallback
             }
           }
           
@@ -701,10 +783,6 @@ export default function SearchPage() {
 
   // Execute search with selected tags
   const executeModalSearch = () => {
-    console.log('🚀 SEARCH BUTTON CLICKED!')
-    console.log('🏷️ Selected tags:', selectedTags)
-    console.log('🎛️ Filter states:', filters)
-    
     setIsSearchModalOpen(false)
     if (selectedTags.length > 0) {
       const searchQuery = selectedTags.join(' ')
@@ -742,30 +820,58 @@ export default function SearchPage() {
     }
   }
 
-  // Infinite scroll
+  // Infinite scroll with debouncing
   const lastPostElementRef = useCallback((node: HTMLDivElement) => {
     if (loading) return
     if (observer.current) observer.current.disconnect()
     observer.current = new IntersectionObserver(entries => {
       if (entries[0].isIntersecting && hasMore) {
-        setPage(prevPage => {
-          const nextPage = prevPage + 1
-          if (isRecentMode && !query) {
-            loadRecentPosts(nextPage)
-          } else {
-            loadPosts(nextPage)
+        // Clear existing timer to prevent multiple rapid triggers
+        if (scrollDebounceTimer.current) {
+          clearTimeout(scrollDebounceTimer.current)
+        }
+        
+        // Debounce the load more posts action by 500ms
+        scrollDebounceTimer.current = setTimeout(() => {
+          // Double-check conditions before loading (state might have changed)
+          if (!loading && hasMore) {
+            setPage(prevPage => {
+              const nextPage = prevPage + 1
+              if (isRecentMode && !query) {
+                loadRecentPosts(nextPage)
+              } else {
+                loadPosts(nextPage)
+              }
+              return nextPage
+            })
           }
-          return nextPage
-        })
+        }, 500) // 500ms debounce to prevent rapid scroll triggers
       }
     })
     if (node) observer.current.observe(node)
   }, [loading, hasMore, loadPosts, loadRecentPosts, isRecentMode, query])
 
+  // Cleanup timers and abort controllers on unmount
+  useEffect(() => {
+    return () => {
+      if (scrollDebounceTimer.current) {
+        clearTimeout(scrollDebounceTimer.current)
+      }
+      if (loadPostsAbortControllerRef.current) {
+        loadPostsAbortControllerRef.current.abort()
+      }
+      if (loadRecentPostsAbortControllerRef.current) {
+        loadRecentPostsAbortControllerRef.current.abort()
+      }
+      if (modalAbortControllerRef.current) {
+        modalAbortControllerRef.current.abort()
+      }
+    }
+  }, [])
+
   // Auto-reload posts when filters change (but not on initial load or in recent mode)
   useEffect(() => {
     if (query && hasInitialLoad && !isRecentMode) {
-      console.log('🔄 Auto-reloading posts with new filters:', filters)
       setPosts([])
       setPage(1)
       setHasMore(true)
@@ -780,19 +886,107 @@ export default function SearchPage() {
     }
   }, [posts.length, hasInitialLoad])
 
-  // Calculate post height based on aspect ratio
-  const calculateHeight = (originalWidth: number, originalHeight: number) => {
+  // Calculate post height based on aspect ratio (memoized for performance)
+  const calculateHeight = useCallback((originalWidth: number, originalHeight: number) => {
     const targetWidth = 720
     return Math.round((originalHeight * targetWidth) / originalWidth)
-  }
+  }, [])
 
-  // Post action functions
-  const handleBookmark = (post: Post) => {
-    // TODO: Implement bookmark functionality
-    console.log('🔖 Bookmark post:', post.id)
-  }
+  // Post action functions (memoized for performance)
+  const handleBookmark = useCallback(async (post: Post) => {
+    // Check if user is authenticated
+    if (!isAuthenticated || !user || !tokens) {
+      setShowUnauthenticatedModal(true)
+      return
+    }
 
-  const handleDownload = async (post: Post) => {
+    try {
+      const token = tokens.accessToken
+
+      if (!token) {
+        console.error('No access token found')
+        setShowUnauthenticatedModal(true)
+        return
+      }
+
+      // Prepare tags data - handle different APIs correctly
+      const tagsData: any = {}
+      
+      if (post.tag_categories) {
+        // E621/Danbooru style with categorized tags
+        tagsData.tag_string_general = post.tag_categories.general?.join(' ') || ''
+        tagsData.tag_string_artist = post.tag_categories.artist?.join(' ') || ''
+        tagsData.tag_string_character = post.tag_categories.character?.join(' ') || ''
+        tagsData.tag_string_copyright = post.tag_categories.copyright?.join(' ') || ''
+        tagsData.tag_string_species = post.tag_categories.species?.join(' ') || ''
+        tagsData.tag_string_meta = post.tag_categories.meta?.join(' ') || ''
+        // For backwards compatibility, also include combined tag_string
+        tagsData.tag_string = post.tags?.join(' ') || ''
+      } else {
+        // Other APIs - all tags go to general
+        tagsData.tag_string = post.tags?.join(' ') || ''
+        tagsData.tag_string_general = post.tags?.join(' ') || ''
+      }
+
+      const requestBody = {
+        userId: user.id,
+        postId: post.id.toString(),
+        sourceApi: selectedSource.id,
+        postData: {
+          id: post.id,
+          file_url: post.file_url,
+          preview_url: post.preview_url,
+          width: post.width,
+          height: post.height,
+          file_ext: post.file_ext,
+          rating: post.rating,
+          source: post.source || selectedSource.id,
+          tag_categories: post.tag_categories,
+          tags: post.tags,
+          ...tagsData
+        }
+      }
+
+      // Use simple bookmarks API - direct POST
+      const bookmarkResponse = await fetch('http://localhost:8081/api/bookmarks', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(requestBody)
+      })
+
+      const responseData = await bookmarkResponse.json()
+
+      if (bookmarkResponse.ok && responseData.success) {
+        // Success - show success modal
+        const postTitle = post.tags?.slice(0, 3).join(' ') || 'Post'
+        setBookmarkedPostTitle(postTitle)
+        setShowBookmarkSuccess(true)
+      } else if (bookmarkResponse.status === 409) {
+        // Show duplicate modal for conflict (post already bookmarked)
+        const postTitle = post.tags?.slice(0, 3).join(' ') || 'Post'
+        setBookmarkedPostTitle(postTitle)
+        setShowBookmarkDuplicate(true)
+      } else if (bookmarkResponse.status === 401) {
+        // Token expired
+        localStorage.removeItem('auth_tokens')
+        localStorage.removeItem('auth_user')
+        setShowUnauthenticatedModal(true)
+        return
+      } else {
+        console.error('🔖 [FRONTEND] Failed to bookmark post - Status:', bookmarkResponse.status)
+        console.error('🔖 [FRONTEND] Error details:', responseData)
+      }
+
+    } catch (error) {
+      console.error('Error bookmarking post:', error)
+    }
+  }, [isAuthenticated, user, tokens, selectedSource.id])
+
+
+  const handleDownload = useCallback(async (post: Post) => {
     try {
       // Use backend proxy to bypass CORS
       const filename = 'post_' + post.id + '.' + (post.file_ext || 'jpg')
@@ -806,14 +1000,12 @@ export default function SearchPage() {
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)
-      
-      console.log('📥 Download started for:', post.id)
     } catch (error) {
       console.error('❌ Error downloading post:', error)
     }
-  }
+  }, [])
 
-  const handleCopyLink = (post: Post) => {
+  const handleCopyLink = useCallback((post: Post) => {
     navigator.clipboard.writeText(post.file_url)
     
     // Show toast notification
@@ -823,11 +1015,9 @@ export default function SearchPage() {
     setTimeout(() => {
       setShowCopyToast(false)
     }, 2000)
-    
-    console.log('🔗 Link copied:', post.file_url)
-  }
+  }, [])
 
-  const handleShare = (platform: string, post: Post) => {
+  const handleShare = useCallback((platform: string, post: Post) => {
     const url = encodeURIComponent(post.file_url)
     const text = encodeURIComponent('Check out this post! #post' + post.id)
     
@@ -839,16 +1029,15 @@ export default function SearchPage() {
 
     if (platform === 'discord') {
       navigator.clipboard.writeText(post.file_url)
-      console.log('🎮 Link copied for Discord:', post.file_url)
     } else {
       window.open(shareUrls[platform as keyof typeof shareUrls], '_blank', 'width=600,height=400')
     }
     
     setShareDropdownOpen(null)
-  }
+  }, [])
 
-  // Tag context menu handlers
-  const handleTagClick = (event: React.MouseEvent, postId: string, tag: string) => {
+  // Tag context menu handlers (memoized for performance)
+  const handleTagClick = useCallback((event: React.MouseEvent, postId: string, tag: string) => {
     event.preventDefault()
     event.stopPropagation()
     
@@ -857,9 +1046,9 @@ export default function SearchPage() {
       tag,
       tagElement: event.currentTarget as HTMLElement
     })
-  }
+  }, [])
 
-  const handleTagAction = (action: 'add' | 'new' | 'remove', tag: string) => {
+  const handleTagAction = useCallback((action: 'add' | 'new' | 'remove', tag: string) => {
     const currentTags = query.split(' ').filter(Boolean)
     
     if (action === 'add') {
@@ -893,14 +1082,14 @@ export default function SearchPage() {
     setTagContextMenu(null)
     setTagsMenuOpen(null)
     setMenuPosition(null)
-  }
+  }, [query, searchParams, selectedSource.id, router])
 
-  const isTagInCurrentSearch = (tag: string) => {
+  const isTagInCurrentSearch = useCallback((tag: string) => {
     const currentTags = query.split(' ').filter(Boolean)
     return currentTags.includes(tag)
-  }
+  }, [query])
 
-  const handleCopyArtists = (artists: string[]) => {
+  const handleCopyArtists = useCallback((artists: string[]) => {
     const artistsText = artists.join(', ')
     navigator.clipboard.writeText(artistsText)
     
@@ -908,115 +1097,25 @@ export default function SearchPage() {
     setTimeout(() => {
       setShowArtistCopyToast(false)
     }, 2000)
-    
-    console.log('🎨 Artists copied:', artistsText)
-  }
+  }, [])
+
+  // Bookmark modal handlers
+  const handleUnauthenticatedLogin = useCallback(() => {
+    setShowUnauthenticatedModal(false)
+    // Redirect to home page with login parameter for AppLayout to handle
+    router.push('/?login=true')
+  }, [router])
+
+  const handleUnauthenticatedRegister = useCallback(() => {
+    setShowUnauthenticatedModal(false)
+    // Redirect to home page with register parameter for AppLayout to handle
+    router.push('/?register=true')
+  }, [router])
 
   return (
-    <main className="min-h-screen bg-gradient-to-b from-dark-bg to-dark-accent text-text-primary relative">
-      <Header isMenuOpen={isMenuOpen} setIsMenuOpen={setIsMenuOpen} />
-      
-      {/* Overlay to block interaction and close sidebar when clicked */}
-      {isMenuOpen && (
-        <div 
-          className="fixed inset-0 z-40 bg-black/20"
-          onClick={() => setIsMenuOpen(false)}
-        />
-      )}
-
-      {/* Sidebar Menu */}
-      {isMenuOpen && (
-        <div className="fixed inset-y-0 left-0 z-50 w-80 bg-dark-bg/95 backdrop-blur-lg animate-gradient-y">
-          <div className="h-full flex flex-col">
-            {/* Menu Header */}
-            <div className="flex flex-col items-center pt-12 pb-8">
-              {/* Close Button */}
-              <div className="absolute top-6 right-6">
-                <button
-                  onClick={() => setIsMenuOpen(false)}
-                  className="w-10 h-10 flex items-center justify-center hover:bg-dark-hover transition-all duration-200 group"
-                >
-                  <svg className="w-6 h-6 text-text-primary group-hover:text-brand-blue transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
-              </div>
-
-              {/* Logo */}
-              <div className="mb-4">
-                <a href="/" className="block">
-                  <img src="/mommy.png" alt="Mommy's Place Logo" className="w-16 h-16 object-contain cursor-pointer hover:opacity-80 transition-opacity" />
-                </a>
-              </div>
-
-              {/* App Title */}
-              <h1 className="text-2xl font-semibold text-text-primary">Mommy's Place</h1>
-            </div>
-
-            {/* Menu Items */}
-            <nav className="flex-1 px-6">
-              <div className="space-y-2">
-                {/* Home */}
-                <a href="/" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
-                  </svg>
-                  Home
-                </a>
-
-
-                {/* Install App */}
-                <InstallPWA />
-
-                {/* F.A.Q. */}
-                <a href="/faq" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
-                  F.A.Q.
-                </a>
-
-
-                {/* Legal */}
-                <a href="/legal" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" />
-                  </svg>
-                  Legal
-                </a>
-
-                {/* Settings */}
-                <a href="#" className="flex items-center px-4 py-3 text-text-secondary hover:text-text-primary hover:bg-dark-hover transition-all duration-200">
-                  <svg className="w-5 h-5 mr-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                  </svg>
-                  Settings
-                </a>
-
-              </div>
-            </nav>
-
-            {/* Social Footer */}
-            <div className="px-6 pb-8">
-              <div className="flex justify-center space-x-12">
-                <a href="https://x.com/madam_snu" target="_blank" rel="noopener noreferrer" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
-                  <svg className="w-8 h-8" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/>
-                  </svg>
-                </a>
-
-                <a href="#" className="flex flex-col items-center text-text-secondary hover:text-text-primary transition-all duration-200">
-                  <svg className="w-8 h-8 mb-2" fill="currentColor" viewBox="0 0 24 24">
-                    <path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419-.0190 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9460 2.4189-2.1568 2.4189Z"/>
-                  </svg>
-                  <span className="text-sm">Discord</span>
-                </a>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+    <AppLayout isMenuOpen={isMenuOpen} setIsMenuOpen={setIsMenuOpen}>
+      <main className="min-h-screen bg-gradient-to-b from-dark-bg to-dark-accent text-text-primary relative">
+        <Header isMenuOpen={isMenuOpen} setIsMenuOpen={setIsMenuOpen} />
       
       {/* Content with blur effect when menu or modal is open */}
       <div className={`transition-all duration-500 ease-in-out ${
@@ -1258,7 +1357,15 @@ export default function SearchPage() {
                     <div className="flex items-center gap-1">
                       {/* Bookmark Button */}
                       <button
-                        onClick={() => handleBookmark(post)}
+                        onClick={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          try {
+                            handleBookmark(post)
+                          } catch (error) {
+                            console.error('🔖 Error in handleBookmark:', error)
+                          }
+                        }}
                         className="p-2 hover:bg-gray-800 transition-colors group"
                         title="Bookmark"
                       >
@@ -1351,33 +1458,33 @@ export default function SearchPage() {
                       </button>
 
 {tagsMenuOpen === post.id && (
-                        <div ref={tagsContainerRef} className="absolute bottom-full right-0 mb-2 bg-black/95 backdrop-blur-md border border-gray-700 rounded-lg shadow-xl z-50 min-w-[400px] max-w-[500px] p-4 max-h-[500px] overflow-y-auto">
+                        <div ref={tagsContainerRef} className="absolute bottom-full right-0 mb-2 bg-black/95 backdrop-blur-md border border-gray-600 rounded-lg shadow-2xl z-[9999] min-w-[420px] max-w-[600px] p-5 max-h-[80vh] overflow-y-auto scrollbar-thin scrollbar-thumb-gray-600 scrollbar-track-gray-800">
                           {/* Show categorized tags if available (E621, Danbooru) */}
                           {post.tag_categories ? (
-                            <>
+                            <div className="space-y-5">
                               {/* Artist Section */}
                               {post.tag_categories.artist && post.tag_categories.artist.length > 0 && (
-                                <div className="mb-4">
-                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center justify-between">
+                                <div className="space-y-3">
+                                  <h3 className="text-white text-sm font-semibold mb-3 flex items-center justify-between border-b border-gray-700 pb-2">
                                     <div className="flex items-center gap-2">
-                                      <div className="w-3 h-3 bg-blue-600 rounded"></div>
-                                      Artist
+                                      <div className="w-3 h-3 bg-blue-500 rounded-full shadow-sm"></div>
+                                      <span>Artist ({post.tag_categories.artist.length})</span>
                                     </div>
                                     <button
                                       onClick={() => handleCopyArtists(post.tag_categories.artist)}
-                                      className="p-1 hover:bg-gray-800 transition-colors rounded text-gray-400 hover:text-white"
+                                      className="p-1.5 hover:bg-gray-700 transition-colors rounded-md text-gray-400 hover:text-blue-400"
                                       title="Copy all artists"
                                     >
-                                      <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
                                       </svg>
                                     </button>
                                   </h3>
-                                  <div className="flex flex-wrap gap-1">
+                                  <div className="flex flex-wrap gap-2">
                                     {post.tag_categories.artist.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-2 py-1 bg-blue-600/80 text-blue-100 text-xs rounded hover:bg-blue-600 transition-colors cursor-pointer"
+                                        className="px-3 py-1.5 bg-blue-500/90 text-blue-50 text-xs font-medium rounded-md hover:bg-blue-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-blue-400/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1389,16 +1496,16 @@ export default function SearchPage() {
 
                               {/* Character Section */}
                               {post.tag_categories.character && post.tag_categories.character.length > 0 && (
-                                <div className="mb-4">
-                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
-                                    <div className="w-3 h-3 bg-green-600 rounded"></div>
-                                    Character
+                                <div className="space-y-3">
+                                  <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
+                                    <div className="w-3 h-3 bg-green-500 rounded-full shadow-sm"></div>
+                                    <span>Character ({post.tag_categories.character.length})</span>
                                   </h3>
-                                  <div className="flex flex-wrap gap-1">
+                                  <div className="flex flex-wrap gap-2">
                                     {post.tag_categories.character.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-2 py-1 bg-green-600/80 text-green-100 text-xs rounded hover:bg-green-600 transition-colors cursor-pointer"
+                                        className="px-3 py-1.5 bg-green-500/90 text-green-50 text-xs font-medium rounded-md hover:bg-green-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-green-400/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1410,16 +1517,16 @@ export default function SearchPage() {
 
                               {/* Copyright Section */}
                               {post.tag_categories.copyright && post.tag_categories.copyright.length > 0 && (
-                                <div className="mb-4">
-                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
-                                    <div className="w-3 h-3 bg-purple-600 rounded"></div>
-                                    Copyright
+                                <div className="space-y-3">
+                                  <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
+                                    <div className="w-3 h-3 bg-purple-500 rounded-full shadow-sm"></div>
+                                    <span>Copyright ({post.tag_categories.copyright.length})</span>
                                   </h3>
-                                  <div className="flex flex-wrap gap-1">
+                                  <div className="flex flex-wrap gap-2">
                                     {post.tag_categories.copyright.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-2 py-1 bg-purple-600/80 text-purple-100 text-xs rounded hover:bg-purple-600 transition-colors cursor-pointer"
+                                        className="px-3 py-1.5 bg-purple-500/90 text-purple-50 text-xs font-medium rounded-md hover:bg-purple-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-purple-400/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1431,16 +1538,16 @@ export default function SearchPage() {
 
                               {/* Species Section */}
                               {post.tag_categories.species && post.tag_categories.species.length > 0 && (
-                                <div className="mb-4">
-                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
-                                    <div className="w-3 h-3 bg-yellow-600 rounded"></div>
-                                    Species
+                                <div className="space-y-3">
+                                  <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
+                                    <div className="w-3 h-3 bg-yellow-500 rounded-full shadow-sm"></div>
+                                    <span>Species ({post.tag_categories.species.length})</span>
                                   </h3>
-                                  <div className="flex flex-wrap gap-1">
+                                  <div className="flex flex-wrap gap-2">
                                     {post.tag_categories.species.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-2 py-1 bg-yellow-600/80 text-yellow-100 text-xs rounded hover:bg-yellow-600 transition-colors cursor-pointer"
+                                        className="px-3 py-1.5 bg-yellow-500/90 text-yellow-50 text-xs font-medium rounded-md hover:bg-yellow-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-yellow-400/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1452,16 +1559,16 @@ export default function SearchPage() {
 
                               {/* General Section */}
                               {post.tag_categories.general && post.tag_categories.general.length > 0 && (
-                                <div className="mb-4">
-                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
-                                    <div className="w-3 h-3 bg-gray-600 rounded"></div>
-                                    General
+                                <div className="space-y-3">
+                                  <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
+                                    <div className="w-3 h-3 bg-gray-500 rounded-full shadow-sm"></div>
+                                    <span>General ({post.tag_categories.general.length})</span>
                                   </h3>
-                                  <div className="flex flex-wrap gap-1 max-h-32 overflow-y-auto">
+                                  <div className="flex flex-wrap gap-2">
                                     {post.tag_categories.general.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-2 py-1 bg-gray-700/80 text-gray-300 text-xs rounded hover:bg-gray-600 transition-colors cursor-pointer"
+                                        className="px-3 py-1.5 bg-gray-600/90 text-gray-100 text-xs font-medium rounded-md hover:bg-gray-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-gray-500/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1512,19 +1619,61 @@ export default function SearchPage() {
                                   </div>
                                 </div>
                               )}
-                            </>
+
+                              {/* Meta Section */}
+                              {post.tag_categories.meta && post.tag_categories.meta.length > 0 && (
+                                <div className="space-y-3">
+                                  <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
+                                    <div className="w-3 h-3 bg-indigo-500 rounded-full shadow-sm"></div>
+                                    <span>Meta ({post.tag_categories.meta.length})</span>
+                                  </h3>
+                                  <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto scrollbar-thin scrollbar-thumb-indigo-600 scrollbar-track-gray-800">
+                                    {post.tag_categories.meta.map((tag, tagIndex) => (
+                                      <span
+                                        key={tagIndex}
+                                        className="px-3 py-1.5 bg-indigo-600/90 text-indigo-50 text-xs font-medium rounded-md hover:bg-indigo-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-indigo-500/30"
+                                        onClick={(e) => handleTagClick(e, post.id, tag)}
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Lore Section */}
+                              {post.tag_categories.lore && post.tag_categories.lore.length > 0 && (
+                                <div className="space-y-3">
+                                  <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
+                                    <div className="w-3 h-3 bg-red-500 rounded-full shadow-sm"></div>
+                                    <span>Lore ({post.tag_categories.lore.length})</span>
+                                  </h3>
+                                  <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto scrollbar-thin scrollbar-thumb-red-600 scrollbar-track-gray-800">
+                                    {post.tag_categories.lore.map((tag, tagIndex) => (
+                                      <span
+                                        key={tagIndex}
+                                        className="px-3 py-1.5 bg-red-600/90 text-red-50 text-xs font-medium rounded-md hover:bg-red-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-red-500/30"
+                                        onClick={(e) => handleTagClick(e, post.id, tag)}
+                                      >
+                                        {tag}
+                                      </span>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
                           ) : (
                             /* Fallback for non-categorized tags (other APIs) */
-                            <div className="mb-4">
-                              <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
-                                <div className="w-3 h-3 bg-gray-600 rounded"></div>
-                                All Tags
+                            <div className="space-y-3">
+                              <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
+                                <div className="w-3 h-3 bg-gray-500 rounded-full shadow-sm"></div>
+                                <span>All Tags ({post.tags?.length || 0})</span>
                               </h3>
-                              <div className="flex flex-wrap gap-1 max-h-64 overflow-y-auto">
+                              <div className="flex flex-wrap gap-2 max-h-64 overflow-y-auto scrollbar-thin scrollbar-thumb-gray-600 scrollbar-track-gray-800">
                                 {post.tags?.map((tag, tagIndex) => (
                                   <span
                                     key={tagIndex}
-                                    className="px-2 py-1 bg-gray-700/80 text-gray-300 text-xs rounded hover:bg-gray-600 transition-colors cursor-pointer"
+                                    className="px-3 py-1.5 bg-gray-600/90 text-gray-100 text-xs font-medium rounded-md hover:bg-gray-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-gray-500/30"
                                     onClick={(e) => handleTagClick(e, post.id, tag)}
                                   >
                                     {tag}
@@ -1535,12 +1684,12 @@ export default function SearchPage() {
                           )}
 
                           {/* Dismiss Button */}
-                          <div className="border-t border-gray-700 pt-3 mt-3">
+                          <div className="border-t border-gray-600 pt-4 mt-5">
                             <button
                               onClick={() => setTagsMenuOpen(null)}
-                              className="w-full py-2 text-gray-400 hover:text-white text-sm transition-colors"
+                              className="w-full py-2.5 text-gray-400 hover:text-white text-sm font-medium transition-colors hover:bg-gray-700/50 rounded-md"
                             >
-                              Dismiss
+                              Close Tags Menu
                             </button>
                           </div>
                         </div>
@@ -1738,10 +1887,8 @@ export default function SearchPage() {
                             onClick={(e) => {
                               e.preventDefault()
                               e.stopPropagation()
-                              console.log('🎯 Sort option clicked:', option.id)
                               dispatch({ type: 'SET_SORT', payload: option.id })
                               setSortDropdownOpen(false)
-                              console.log('✅ Sort filter updated to:', option.id)
                             }}
                             className={`w-full px-4 py-2 text-left hover:bg-dark-hover transition-colors ${
                               filters.sort === option.id ? 'bg-dark-hover text-brand-blue' : 'text-text-primary'
@@ -1778,10 +1925,8 @@ export default function SearchPage() {
                             onClick={(e) => {
                               e.preventDefault()
                               e.stopPropagation()
-                              console.log('🎯 Rating option clicked:', option.id)
                               dispatch({ type: 'SET_RATING', payload: option.id })
                               setRatingDropdownOpen(false)
-                              console.log('✅ Rating filter updated to:', option.id)
                             }}
                             className={`w-full px-4 py-2 text-left hover:bg-dark-hover transition-colors ${
                               filters.rating === option.id ? 'bg-dark-hover text-brand-blue' : 'text-text-primary'
@@ -1819,10 +1964,8 @@ export default function SearchPage() {
                             onClick={(e) => {
                               e.preventDefault()
                               e.stopPropagation()
-                              console.log('🎯 Score option clicked:', option.id)
                               dispatch({ type: 'SET_SCORE', payload: option.id })
                               setScoreDropdownOpen(false)
-                              console.log('✅ Score filter updated to:', option.id)
                             }}
                             className={`w-full px-4 py-2 text-left hover:bg-dark-hover transition-colors ${
                               filters.score === option.id ? 'bg-dark-hover text-brand-blue' : 'text-text-primary'
@@ -1983,6 +2126,27 @@ export default function SearchPage() {
           </svg>
         </button>
       )}
-    </main>
+      </main>
+
+      {/* Bookmark Modals */}
+      <UnauthenticatedModal
+        isOpen={showUnauthenticatedModal}
+        onClose={() => setShowUnauthenticatedModal(false)}
+        onLogin={handleUnauthenticatedLogin}
+        onRegister={handleUnauthenticatedRegister}
+      />
+
+      <BookmarkSuccessModal
+        isOpen={showBookmarkSuccess}
+        onClose={() => setShowBookmarkSuccess(false)}
+        postTitle={bookmarkedPostTitle}
+      />
+
+      <BookmarkDuplicateModal
+        isOpen={showBookmarkDuplicate}
+        onClose={() => setShowBookmarkDuplicate(false)}
+        postTitle={bookmarkedPostTitle}
+      />
+    </AppLayout>
   )
 }

@@ -1,11 +1,14 @@
 import { Router } from 'express'
 import { param, query, body } from 'express-validator'
 import { CollectionsController } from '../controllers/CollectionsController'
+// import { SimpleCollectionsController } from '../controllers/SimpleCollectionsController'
 import { validateRequest } from '../middleware/validateRequest'
 import { cacheMiddleware } from '../middleware/cache'
+import { authenticateToken, requireOwnership } from '../middleware/auth'
 
 const router = Router()
 const collectionsController = new CollectionsController()
+// const simpleController = new SimpleCollectionsController()
 
 router.get('/user/:userId',
   [
@@ -19,7 +22,9 @@ router.get('/user/:userId',
       .withMessage('Limit must be between 1 and 50')
   ],
   validateRequest,
-  cacheMiddleware(600),
+  authenticateToken,
+  requireOwnership('userId'),
+  // ULTRA-SIMPLE: Direct database queries with zero caching
   collectionsController.getUserCollections
 )
 
@@ -29,15 +34,13 @@ router.post('/',
       .notEmpty()
       .isLength({ min: 1, max: 100 })
       .withMessage('Collection name is required'),
-    body('userId')
-      .notEmpty()
-      .withMessage('User ID is required'),
     body('description')
       .optional()
       .isLength({ max: 500 })
       .withMessage('Description too long')
   ],
   validateRequest,
+  authenticateToken,
   collectionsController.createCollection
 )
 
@@ -48,7 +51,7 @@ router.get('/:id',
       .withMessage('Collection ID is required')
   ],
   validateRequest,
-  cacheMiddleware(300),
+  // CACHE DISABLED: Always fetch fresh collection data
   collectionsController.getCollection
 )
 
@@ -82,14 +85,25 @@ router.post('/:id/items',
       .isString()
       .withMessage('Collection ID is required'),
     body('mediaId')
-      .isInt({ min: 1 })
-      .withMessage('Media ID is required'),
+      .custom((value) => {
+        // Accept both strings and numbers for media ID
+        if (typeof value === 'string' && value.length > 0) return true
+        if (typeof value === 'number' && value > 0) return true
+        throw new Error('Media ID is required')
+      }),
     body('personalTags')
       .optional()
       .isArray()
-      .withMessage('Personal tags must be an array')
+      .withMessage('Personal tags must be an array'),
+    body('postData')
+      .notEmpty()
+      .withMessage('Post data is required for complete bookmark'),
+    body('source')
+      .notEmpty()
+      .withMessage('Source is required for complete bookmark')
   ],
   validateRequest,
+  // ULTRA-SIMPLE: Direct database insert without caching
   collectionsController.addToCollection
 )
 

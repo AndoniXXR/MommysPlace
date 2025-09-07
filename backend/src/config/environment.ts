@@ -110,13 +110,13 @@ export const config: Config = {
   },
 
   database: {
-    type: (process.env.DB_TYPE as any) || 'sqlite',
+    type: (process.env.DB_TYPE as any) || 'mysql',
     host: process.env.DB_HOST || 'localhost',
-    port: parseInt(process.env.DB_PORT || '5432'),
-    database: process.env.DB_NAME || './data/rule34app.db',
-    username: process.env.DB_USER || 'rule34app',
-    password: process.env.DB_PASS || 'development_password',
-    ssl: isProduction,
+    port: parseInt(process.env.DB_PORT || '3307'),
+    database: process.env.DB_NAME || 'mommyapp',
+    username: process.env.DB_USER || 'root',
+    password: process.env.DB_PASS || 'hola123',
+    ssl: false,
     connectionLimit: parseInt(process.env.DB_CONNECTION_LIMIT || '10')
   },
 

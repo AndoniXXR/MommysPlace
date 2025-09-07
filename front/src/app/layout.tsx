@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
+import { AuthProvider } from '@/contexts/AuthContext'
 
 export const metadata: Metadata = {
   title: "Mommy's Place",
@@ -76,7 +77,9 @@ export default function RootLayout({
         <link rel="apple-touch-icon" href="/mommy.png" />
       </head>
       <body className="min-h-screen bg-gradient-to-b from-dark-bg to-dark-accent">
-        {children}
+        <AuthProvider>
+          {children}
+        </AuthProvider>
       </body>
     </html>
   )

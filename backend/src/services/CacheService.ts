@@ -111,7 +111,7 @@ export class CacheService {
     
     // Delete from database
     try {
-      await this.db.run('DELETE FROM cache_entries WHERE key = ?', [normalizedKey])
+      await this.db.run('DELETE FROM cache_entries WHERE cache_key = ?', [normalizedKey])
     } catch (error) {
       console.warn('Database cache deletion error:', error)
     }
@@ -132,10 +132,10 @@ export class CacheService {
     // Delete from database cache
     try {
       const result = await this.db.run(
-        'DELETE FROM cache_entries WHERE key LIKE ?',
+        'DELETE FROM cache_entries WHERE cache_key LIKE ?',
         [`%${pattern}%`]
       )
-      deletedCount += result.changes || 0
+      deletedCount += result.affectedRows || 0
     } catch (error) {
       console.warn('Database cache pattern deletion error:', error)
     }
@@ -149,10 +149,10 @@ export class CacheService {
     try {
       for (const tag of tags) {
         const result = await this.db.run(
-          'DELETE FROM cache_entries WHERE tags LIKE ?',
+          'DELETE FROM cache_entries WHERE JSON_EXTRACT(cache_value, \'$\') LIKE ?',
           [`%${tag}%`]
         )
-        deletedCount += result.changes || 0
+        deletedCount += result.affectedRows || 0
       }
 
       // Clear memory cache (simpler approach for tagged deletion)
@@ -222,37 +222,29 @@ export class CacheService {
 
   private async getFromDatabase<T>(key: string): Promise<T | null> {
     const row = await this.db.get(
-      'SELECT data, expires_at FROM cache_entries WHERE key = ? AND expires_at > datetime("now")',
+      'SELECT cache_value, expires_at FROM cache_entries WHERE cache_key = ? AND expires_at > NOW()',
       [key]
     )
 
     if (row) {
-      return JSON.parse((row as any).data)
+      try {
+        return JSON.parse((row as any).cache_value)
+      } catch {
+        return (row as any).cache_value
+      }
     }
 
     return null
   }
 
   private async storeInDatabase<T>(key: string, value: T, ttl: number, options: CacheOptions): Promise<void> {
-    const expiresAt = new Date(Date.now() + ttl * 1000).toISOString()
+    const expiresAt = new Date(Date.now() + ttl * 1000).toISOString().slice(0, 19).replace('T', ' ')
     const tags = JSON.stringify(options.tags || [])
     const priority = options.priority || 'medium'
 
-    // Create cache_entries table if it doesn't exist
-    await this.db.run(`
-      CREATE TABLE IF NOT EXISTS cache_entries (
-        key TEXT PRIMARY KEY,
-        data TEXT NOT NULL,
-        tags TEXT DEFAULT '[]',
-        priority TEXT DEFAULT 'medium',
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        expires_at DATETIME NOT NULL
-      )
-    `)
-
     await this.db.run(
-      'INSERT OR REPLACE INTO cache_entries (key, data, tags, priority, expires_at) VALUES (?, ?, ?, ?, ?)',
-      [key, JSON.stringify(value), tags, priority, expiresAt]
+      'INSERT INTO cache_entries (cache_key, cache_value, expires_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE cache_value = VALUES(cache_value), expires_at = VALUES(expires_at)',
+      [key, JSON.stringify(value), expiresAt]
     )
   }
 
@@ -270,7 +262,7 @@ export class CacheService {
   private async cleanup(): Promise<void> {
     try {
       // Clean expired entries from database
-      await this.db.run('DELETE FROM cache_entries WHERE expires_at <= datetime("now")')
+      await this.db.run('DELETE FROM cache_entries WHERE expires_at <= NOW()')
 
       // Clean low-priority entries if cache is getting full
       const cacheSize = await this.db.get('SELECT COUNT(*) as count FROM cache_entries')
@@ -279,13 +271,12 @@ export class CacheService {
       if ((cacheSize as any)?.count > maxSize) {
         await this.db.run(`
           DELETE FROM cache_entries 
-          WHERE key IN (
-            SELECT key FROM cache_entries 
-            WHERE priority = 'low' 
+          WHERE cache_key IN (
+            SELECT cache_key FROM cache_entries 
             ORDER BY created_at ASC 
             LIMIT ?
           )
-        `, [Math.floor(maxSize * 0.1)]) // Remove 10% of low priority items
+        `, [Math.floor(maxSize * 0.1)]) // Remove 10% of oldest items
       }
 
       // Reset stats periodically to prevent overflow
