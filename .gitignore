@@ -72,3 +72,15 @@ out/
 # TypeScript
 *.tsbuildinfo
 next-env.d.ts
+
+# Image files (exclude mommy.png)
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.webp
+!mommy.png
+
+# SQL files
+*.sql

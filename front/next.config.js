@@ -8,7 +8,7 @@ const nextConfig = {
     return [
       {
         source: '/api/:path*',
-        destination: 'http://localhost:3003/api/:path*'
+        destination: 'http://localhost:8081/api/:path*'
       }
     ];
   }

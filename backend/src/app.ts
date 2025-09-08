@@ -149,7 +149,7 @@ app.use(notFoundHandler)
 app.use(errorHandler)
 
 // Server startup with creative messages
-const PORT = process.env.PORT || 8081
+const PORT = config.server.port
 
 app.listen(PORT, async () => {
   try {
