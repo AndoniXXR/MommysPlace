@@ -129,10 +129,56 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
     }
   }, [tokens])
 
+  // Helper function to detect API maintenance/failure and timeout errors
+  const getDetailedErrorMessage = useCallback((error: any, response?: Response): string => {
+    // Check for timeout errors
+    if (error.name === 'AbortError' || error.message?.includes('timeout')) {
+      return 'Connection timeout. Please check your internet connection and try again.'
+    }
+    
+    // Check for network errors
+    if (error.message?.includes('fetch') || error.message?.includes('NetworkError')) {
+      return 'Network connection failed. Please check your internet connection.'
+    }
+    
+    // Check for API maintenance/failure based on response status
+    if (response) {
+      const status = response.status
+      switch (status) {
+        case 502:
+          return 'Service temporarily unavailable (Bad Gateway). The API might be under maintenance.'
+        case 503:
+          return 'Service temporarily unavailable. The API is currently under maintenance.'
+        case 504:
+          return 'Service timeout (Gateway Timeout). The API is experiencing heavy load or maintenance.'
+        case 520:
+        case 521:
+        case 522:
+        case 523:
+        case 524:
+          return 'Server connection error. The API service might be temporarily down.'
+        case 500:
+          return 'Internal server error. The API service is experiencing issues.'
+        default:
+          if (status >= 500) {
+            return `Server error (${status}). The API service might be experiencing issues.`
+          }
+          break
+      }
+    }
+    
+    // Default to original error message
+    return error instanceof Error ? error.message : 'Unknown error'
+  }, [])
+
   // Load all bookmarks for a user
   const loadBookmarks = useCallback(async (userId: string) => {
     setLoading(true)
     setError(null)
+
+    // Create timeout controller
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 10000) // 10 second timeout
 
     try {
       const token = getAuthToken()
@@ -144,11 +190,15 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
-        }
+        },
+        signal: controller.signal
       })
 
+      clearTimeout(timeoutId)
+
       if (!response.ok) {
-        throw new Error(`Failed to load bookmarks: ${response.status}`)
+        const detailedError = getDetailedErrorMessage(new Error(`HTTP ${response.status}`), response)
+        throw new Error(detailedError)
       }
 
       const data = await response.json()
@@ -169,13 +219,14 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
         throw new Error(data.message || 'Failed to load bookmarks')
       }
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Unknown error'
+      clearTimeout(timeoutId)
+      const errorMessage = getDetailedErrorMessage(err)
       setError(errorMessage)
       console.error('Error loading bookmarks:', err)
     } finally {
       setLoading(false)
     }
-  }, [getAuthToken])
+  }, [getAuthToken, getDetailedErrorMessage])
 
   // Add a new bookmark
   const addBookmark = useCallback(async (
@@ -184,6 +235,10 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
     sourceApi: string, 
     postData: any
   ): Promise<boolean> => {
+    // Create timeout controller
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 8000) // 8 second timeout
+    
     try {
       const token = getAuthToken()
       if (!token) {
@@ -201,8 +256,11 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
           postId,
           sourceApi,
           postData
-        })
+        }),
+        signal: controller.signal
       })
+      
+      clearTimeout(timeoutId)
 
       if (response.ok) {
         const data = await response.json()
@@ -229,10 +287,12 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
 
       return false
     } catch (err) {
-      console.error('Error adding bookmark:', err)
+      clearTimeout(timeoutId)
+      const errorMessage = getDetailedErrorMessage(err)
+      console.error('Error adding bookmark:', errorMessage, err)
       return false
     }
-  }, [getAuthToken])
+  }, [getAuthToken, getDetailedErrorMessage])
 
   // Remove a bookmark
   const removeBookmark = useCallback(async (
@@ -240,6 +300,10 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
     postId: string, 
     sourceApi: string
   ): Promise<boolean> => {
+    // Create timeout controller
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 8000) // 8 second timeout
+    
     try {
       const token = getAuthToken()
       if (!token) {
@@ -251,8 +315,11 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
-        }
+        },
+        signal: controller.signal
       })
+      
+      clearTimeout(timeoutId)
 
       if (response.ok) {
         // Optimistic update - remove from local state immediately
@@ -264,10 +331,12 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
 
       return false
     } catch (err) {
-      console.error('Error removing bookmark:', err)
+      clearTimeout(timeoutId)
+      const errorMessage = getDetailedErrorMessage(err)
+      console.error('Error removing bookmark:', errorMessage, err)
       return false
     }
-  }, [getAuthToken])
+  }, [getAuthToken, getDetailedErrorMessage])
 
   // Check if a post is bookmarked
   const checkBookmark = useCallback(async (
@@ -275,6 +344,10 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
     postId: string, 
     sourceApi: string
   ): Promise<boolean> => {
+    // Create timeout controller
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), 5000) // 5 second timeout for checks
+    
     try {
       const token = getAuthToken()
       if (!token) return false
@@ -283,8 +356,11 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json'
-        }
+        },
+        signal: controller.signal
       })
+
+      clearTimeout(timeoutId)
 
       if (response.ok) {
         const data = await response.json()
@@ -293,10 +369,12 @@ export const useSimpleBookmarks = (): UseSimpleBookmarksReturn => {
 
       return false
     } catch (err) {
-      console.error('Error checking bookmark:', err)
+      clearTimeout(timeoutId)
+      const errorMessage = getDetailedErrorMessage(err)
+      console.error('Error checking bookmark:', errorMessage, err)
       return false
     }
-  }, [getAuthToken])
+  }, [getAuthToken, getDetailedErrorMessage])
 
   // Refresh bookmarks (alias for loadBookmarks)
   const refreshBookmarks = useCallback(async (userId: string) => {

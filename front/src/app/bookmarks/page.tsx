@@ -158,6 +158,23 @@ export default function Bookmarks() {
     setShowPostModal(true)
   }
 
+  // Helper function to get proxied download URL (same logic as search page)
+  const getProxiedDownloadUrl = (imageUrl: string, source: string): string => {
+    // For sources that need CORS proxy
+    if (source === 'e621' && (imageUrl.includes('e621.net') || imageUrl.includes('e926.net'))) {
+      const proxiedUrl = `http://localhost:8081/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
+      return proxiedUrl
+    }
+    
+    // Yande.re images need proxy for CORS
+    if (source === 'yandere' && (imageUrl.includes('yande.re') || imageUrl.includes('assets.yande.re') || imageUrl.includes('files.yande.re'))) {
+      const proxiedUrl = `http://localhost:8081/api/gallery/download?url=${encodeURIComponent(imageUrl)}`
+      return proxiedUrl
+    }
+    
+    return imageUrl
+  }
+
   // Handle download
   const handleDownload = async (bookmark: DisplayBookmark) => {
     try {
@@ -167,16 +184,48 @@ export default function Bookmarks() {
         return
       }
 
-      // Create download link
-      const link = document.createElement('a')
-      link.href = fileUrl
-      link.download = `${bookmark.source}_${bookmark.postId}.${bookmark.originalData?.file_ext || 'jpg'}`
-      link.target = '_blank'
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
+      // Get proxied download URL (same as search page)
+      const downloadUrl = getProxiedDownloadUrl(fileUrl, bookmark.source)
+      
+      try {
+        // Try to fetch and download as blob first
+        console.log('Downloading from:', downloadUrl)
+        const response = await fetch(downloadUrl)
+        
+        if (!response.ok) {
+          throw new Error(`HTTP error! status: ${response.status}`)
+        }
+        
+        const blob = await response.blob()
+        const url = window.URL.createObjectURL(blob)
+        
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `${bookmark.source}_${bookmark.postId}.${bookmark.originalData?.file_ext || 'jpg'}`
+        link.style.display = 'none'
+        
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        
+        // Clean up the blob URL
+        setTimeout(() => window.URL.revokeObjectURL(url), 100)
+      } catch (fetchError) {
+        console.log('Fetch failed, trying direct link method:', fetchError)
+        // Fallback to direct link method
+        const link = document.createElement('a')
+        link.href = downloadUrl
+        link.download = `${bookmark.source}_${bookmark.postId}.${bookmark.originalData?.file_ext || 'jpg'}`
+        link.style.display = 'none'
+        
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+      }
     } catch (error) {
       console.error('Error downloading file:', error)
+      // Final fallback: open URL directly in new tab
+      window.open(bookmark.originalData?.file_url, '_blank')
     }
   }
 
@@ -273,33 +322,100 @@ export default function Bookmarks() {
     )
   }
 
+  // Helper function to determine error type and appropriate icon/message
+  const getErrorDetails = (errorMessage: string) => {
+    if (errorMessage.includes('maintenance') || errorMessage.includes('temporarily unavailable')) {
+      return {
+        icon: '🔧',
+        iconColor: 'text-yellow-400',
+        borderColor: 'border-yellow-500/20',
+        title: 'Service Under Maintenance',
+        subtitle: 'The bookmark service is temporarily unavailable',
+        buttonText: 'Check Again',
+        showStatusTip: true
+      }
+    } else if (errorMessage.includes('timeout') || errorMessage.includes('connection')) {
+      return {
+        icon: '🌐',
+        iconColor: 'text-blue-400',
+        borderColor: 'border-blue-500/20',
+        title: 'Connection Problem',
+        subtitle: 'Unable to connect to the bookmark service',
+        buttonText: 'Retry Connection',
+        showStatusTip: false
+      }
+    } else if (errorMessage.includes('server error') || errorMessage.includes('Internal server error')) {
+      return {
+        icon: '⚡',
+        iconColor: 'text-orange-400',
+        borderColor: 'border-orange-500/20',
+        title: 'Server Issue',
+        subtitle: 'The bookmark service is experiencing technical difficulties',
+        buttonText: 'Try Again',
+        showStatusTip: true
+      }
+    } else {
+      return {
+        icon: null,
+        iconColor: 'text-red-400',
+        borderColor: 'border-red-500/20',
+        title: 'Error Loading Bookmarks',
+        subtitle: 'Something went wrong while loading your bookmarks',
+        buttonText: 'Try Again',
+        showStatusTip: false
+      }
+    }
+  }
+
   // Error state
   if (error) {
+    const errorDetails = getErrorDetails(error)
+    
     return (
       <AppLayout isMenuOpen={isMenuOpen} setIsMenuOpen={setIsMenuOpen}>
         <main className="min-h-screen bg-gradient-to-b from-dark-bg to-dark-accent text-text-primary relative">
           <div className="flex items-center justify-center min-h-screen px-4">
-            <div className="bg-dark-card border border-red-500/20 rounded-lg p-12 max-w-md mx-auto text-center">
+            <div className={`bg-dark-card border ${errorDetails.borderColor} rounded-lg p-12 max-w-md mx-auto text-center`}>
               <div className="mb-8">
-                <svg className="w-20 h-20 mx-auto text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-                </svg>
+                {errorDetails.icon ? (
+                  <div className="text-6xl mb-4">
+                    {errorDetails.icon}
+                  </div>
+                ) : (
+                  <svg className={`w-20 h-20 mx-auto ${errorDetails.iconColor}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+                  </svg>
+                )}
               </div>
               
-              <h1 className="text-2xl font-semibold mb-4 text-text-primary">
-                Error Loading Bookmarks
+              <h1 className="text-2xl font-semibold mb-2 text-text-primary">
+                {errorDetails.title}
               </h1>
               
-              <p className="text-text-secondary mb-8">
-                {error}
+              <p className="text-text-secondary mb-4">
+                {errorDetails.subtitle}
               </p>
               
-              <button
-                onClick={() => user && loadBookmarks(user.id)}
-                className="w-full bg-brand-blue hover:bg-brand-blue/90 text-white font-medium py-3 px-6 rounded-lg transition-colors duration-200"
-              >
-                Try Again
-              </button>
+              <div className="bg-dark-bg/50 border border-dark-hover rounded-lg p-3 mb-6">
+                <p className="text-xs text-text-muted break-words">
+                  {error}
+                </p>
+              </div>
+              
+              <div className="space-y-3">
+                <button
+                  onClick={() => user && loadBookmarks(user.id)}
+                  className="w-full bg-brand-blue hover:bg-brand-blue/90 text-white font-medium py-3 px-6 rounded-lg transition-colors duration-200"
+                >
+                  {errorDetails.buttonText}
+                </button>
+                
+                {errorDetails.showStatusTip && (
+                  <p className="text-xs text-text-muted">
+                    💡 If the problem persists, the service might be under maintenance. Please try again in a few minutes.
+                  </p>
+                )}
+              </div>
             </div>
           </div>
         </main>
@@ -357,7 +473,7 @@ export default function Bookmarks() {
           
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
             {displayBookmarks.map((bookmark) => (
-              <div key={bookmark.id} className="bg-dark-card border border-dark-hover rounded-lg overflow-hidden hover:border-brand-blue/50 transition-colors duration-200 group">
+              <div key={bookmark.id} onClick={() => handleViewPost(bookmark)} className="bg-dark-card border border-dark-hover rounded-lg overflow-hidden hover:border-brand-blue/50 transition-colors duration-200 group cursor-pointer">
                 <div className="aspect-square relative">
                   <img 
                     src={bookmark.thumbnailUrl} 
@@ -371,7 +487,10 @@ export default function Bookmarks() {
                   
                   {/* Remove bookmark button */}
                   <button
-                    onClick={() => handleRemoveBookmark(bookmark)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveBookmark(bookmark);
+                    }}
                     className="absolute top-2 left-2 bg-red-500/80 hover:bg-red-500 backdrop-blur-sm rounded p-1.5 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-200"
                     title="Remove bookmark"
                   >
@@ -417,7 +536,10 @@ export default function Bookmarks() {
                   {/* Action buttons */}
                   <div className="flex gap-2">
                     <button
-                      onClick={() => handleViewPost(bookmark)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleViewPost(bookmark);
+                      }}
                       className="flex-1 bg-brand-blue hover:bg-brand-blue/90 text-white text-xs font-medium py-2 px-3 rounded transition-colors duration-200 flex items-center justify-center gap-1"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -427,7 +549,10 @@ export default function Bookmarks() {
                       View
                     </button>
                     <button
-                      onClick={() => handleDownload(bookmark)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDownload(bookmark);
+                      }}
                       className="flex-1 bg-green-600 hover:bg-green-700 text-white text-xs font-medium py-2 px-3 rounded transition-colors duration-200 flex items-center justify-center gap-1"
                     >
                       <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -508,32 +633,13 @@ export default function Bookmarks() {
                   <div className="flex gap-2 mt-4">
                     <button
                       onClick={() => handleDownload(selectedPost)}
-                      className="flex-1 bg-green-600 hover:bg-green-700 text-white font-medium py-3 px-4 rounded-lg transition-colors duration-200 flex items-center justify-center gap-2"
+                      className="w-full bg-green-600 hover:bg-green-700 text-white font-medium py-3 px-4 rounded-lg transition-colors duration-200 flex items-center justify-center gap-2"
                     >
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                       </svg>
                       Download Original
                     </button>
-                    {selectedPost.originalData?.preview_url && selectedPost.originalData.preview_url !== selectedPost.originalData.file_url && (
-                      <button
-                        onClick={() => {
-                          const link = document.createElement('a')
-                          link.href = selectedPost.originalData.preview_url
-                          link.download = `${selectedPost.source}_${selectedPost.postId}_preview.jpg`
-                          link.target = '_blank'
-                          document.body.appendChild(link)
-                          link.click()
-                          document.body.removeChild(link)
-                        }}
-                        className="bg-blue-600 hover:bg-blue-700 text-white font-medium py-3 px-4 rounded-lg transition-colors duration-200 flex items-center justify-center gap-2"
-                      >
-                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                        </svg>
-                        Preview
-                      </button>
-                    )}
                   </div>
                 </div>
 

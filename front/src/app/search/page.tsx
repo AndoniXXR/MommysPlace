@@ -992,14 +992,32 @@ export default function SearchPage() {
       const filename = 'post_' + post.id + '.' + (post.file_ext || 'jpg')
       const downloadUrl = `/api/gallery/download?url=${encodeURIComponent(post.file_url)}&filename=${encodeURIComponent(filename)}`
       
-      // Create invisible link and trigger download
+      console.log('📥 Attempting download:', { downloadUrl, filename })
+      
+      // Fetch the file first to check if it's available
+      const response = await fetch(downloadUrl)
+      
+      if (!response.ok) {
+        throw new Error(`Download failed: ${response.status} ${response.statusText}`)
+      }
+      
+      // Get the blob from the response
+      const blob = await response.blob()
+      
+      // Create object URL and download
+      const objectUrl = URL.createObjectURL(blob)
       const a = document.createElement('a')
-      a.href = downloadUrl
+      a.href = objectUrl
       a.download = filename
       a.style.display = 'none'
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)
+      
+      // Clean up the object URL
+      URL.revokeObjectURL(objectUrl)
+      
+      console.log('✅ Download successful:', filename)
     } catch (error) {
       console.error('❌ Error downloading post:', error)
     }
@@ -1458,24 +1476,24 @@ export default function SearchPage() {
                       </button>
 
 {tagsMenuOpen === post.id && (
-                        <div ref={tagsContainerRef} className="absolute bottom-full right-0 mb-2 bg-black/95 backdrop-blur-md border border-gray-600 rounded-lg shadow-2xl z-[9999] min-w-[420px] max-w-[600px] p-5 max-h-[80vh] overflow-y-auto scrollbar-thin scrollbar-thumb-gray-600 scrollbar-track-gray-800">
+                        <div ref={tagsContainerRef} className="absolute bottom-full right-0 mb-2 bg-black/95 backdrop-blur-md border border-gray-600 rounded-lg shadow-2xl z-[65] w-[650px] max-w-[80vw] h-[410px] overflow-y-scroll scrollbar-thin scrollbar-thumb-gray-600 scrollbar-track-gray-800">
                           {/* Show categorized tags if available (E621, Danbooru) */}
                           {post.tag_categories ? (
-                            <div className="space-y-5">
+                            <div className="grid grid-cols-2 lg:grid-cols-3 gap-6 p-4">
                               {/* Artist Section */}
                               {post.tag_categories.artist && post.tag_categories.artist.length > 0 && (
-                                <div className="space-y-3">
-                                  <h3 className="text-white text-sm font-semibold mb-3 flex items-center justify-between border-b border-gray-700 pb-2">
+                                <div className="space-y-3 min-w-[200px] flex-1 mb-6">
+                                  <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-3 border-b border-gray-700 pb-2">
                                     <div className="flex items-center gap-2">
                                       <div className="w-3 h-3 bg-blue-500 rounded-full shadow-sm"></div>
                                       <span>Artist ({post.tag_categories.artist.length})</span>
                                     </div>
                                     <button
                                       onClick={() => handleCopyArtists(post.tag_categories.artist)}
-                                      className="p-1.5 hover:bg-gray-700 transition-colors rounded-md text-gray-400 hover:text-blue-400"
+                                      className="p-2 hover:bg-gray-700 transition-colors rounded-md text-gray-400 hover:text-blue-400"
                                       title="Copy all artists"
                                     >
-                                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
                                       </svg>
                                     </button>
@@ -1484,7 +1502,7 @@ export default function SearchPage() {
                                     {post.tag_categories.artist.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-3 py-1.5 bg-blue-500/90 text-blue-50 text-xs font-medium rounded-md hover:bg-blue-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-blue-400/30"
+                                        className="px-2.5 py-1 bg-blue-500/90 text-blue-50 text-[11px] font-medium rounded-md hover:bg-blue-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-blue-400/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1496,7 +1514,7 @@ export default function SearchPage() {
 
                               {/* Character Section */}
                               {post.tag_categories.character && post.tag_categories.character.length > 0 && (
-                                <div className="space-y-3">
+                                <div className="space-y-3 min-w-[200px] flex-1 mb-6">
                                   <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
                                     <div className="w-3 h-3 bg-green-500 rounded-full shadow-sm"></div>
                                     <span>Character ({post.tag_categories.character.length})</span>
@@ -1505,7 +1523,7 @@ export default function SearchPage() {
                                     {post.tag_categories.character.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-3 py-1.5 bg-green-500/90 text-green-50 text-xs font-medium rounded-md hover:bg-green-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-green-400/30"
+                                        className="px-2.5 py-1 bg-green-500/90 text-green-50 text-[11px] font-medium rounded-md hover:bg-green-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-green-400/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1517,7 +1535,7 @@ export default function SearchPage() {
 
                               {/* Copyright Section */}
                               {post.tag_categories.copyright && post.tag_categories.copyright.length > 0 && (
-                                <div className="space-y-3">
+                                <div className="space-y-3 min-w-[200px] flex-1 mb-6">
                                   <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
                                     <div className="w-3 h-3 bg-purple-500 rounded-full shadow-sm"></div>
                                     <span>Copyright ({post.tag_categories.copyright.length})</span>
@@ -1526,7 +1544,7 @@ export default function SearchPage() {
                                     {post.tag_categories.copyright.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-3 py-1.5 bg-purple-500/90 text-purple-50 text-xs font-medium rounded-md hover:bg-purple-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-purple-400/30"
+                                        className="px-2.5 py-1 bg-purple-500/90 text-purple-50 text-[11px] font-medium rounded-md hover:bg-purple-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-purple-400/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1538,7 +1556,7 @@ export default function SearchPage() {
 
                               {/* Species Section */}
                               {post.tag_categories.species && post.tag_categories.species.length > 0 && (
-                                <div className="space-y-3">
+                                <div className="space-y-3 min-w-[200px] flex-1 mb-6">
                                   <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
                                     <div className="w-3 h-3 bg-yellow-500 rounded-full shadow-sm"></div>
                                     <span>Species ({post.tag_categories.species.length})</span>
@@ -1547,7 +1565,7 @@ export default function SearchPage() {
                                     {post.tag_categories.species.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-3 py-1.5 bg-yellow-500/90 text-yellow-50 text-xs font-medium rounded-md hover:bg-yellow-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-yellow-400/30"
+                                        className="px-2.5 py-1 bg-yellow-500/90 text-yellow-50 text-[11px] font-medium rounded-md hover:bg-yellow-500 hover:shadow-md transition-all duration-200 cursor-pointer border border-yellow-400/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1559,7 +1577,7 @@ export default function SearchPage() {
 
                               {/* General Section */}
                               {post.tag_categories.general && post.tag_categories.general.length > 0 && (
-                                <div className="space-y-3">
+                                <div className="space-y-3 min-w-[200px] flex-1 mb-6">
                                   <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
                                     <div className="w-3 h-3 bg-gray-500 rounded-full shadow-sm"></div>
                                     <span>General ({post.tag_categories.general.length})</span>
@@ -1568,7 +1586,7 @@ export default function SearchPage() {
                                     {post.tag_categories.general.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-3 py-1.5 bg-gray-600/90 text-gray-100 text-xs font-medium rounded-md hover:bg-gray-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-gray-500/30"
+                                        className="px-2.5 py-1 bg-gray-600/90 text-gray-100 text-[11px] font-medium rounded-md hover:bg-gray-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-gray-500/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1577,61 +1595,20 @@ export default function SearchPage() {
                                   </div>
                                 </div>
                               )}
+
 
                               {/* Meta Section */}
                               {post.tag_categories.meta && post.tag_categories.meta.length > 0 && (
-                                <div className="mb-4">
-                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
-                                    <div className="w-3 h-3 bg-indigo-600 rounded"></div>
-                                    Meta
-                                  </h3>
-                                  <div className="flex flex-wrap gap-1">
-                                    {post.tag_categories.meta.map((tag, tagIndex) => (
-                                      <span
-                                        key={tagIndex}
-                                        className="px-2 py-1 bg-indigo-700/80 text-indigo-300 text-xs rounded hover:bg-indigo-600 transition-colors cursor-pointer"
-                                        onClick={(e) => handleTagClick(e, post.id, tag)}
-                                      >
-                                        {tag}
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-
-                              {/* Lore Section */}
-                              {post.tag_categories.lore && post.tag_categories.lore.length > 0 && (
-                                <div className="mb-4">
-                                  <h3 className="text-white text-sm font-medium mb-2 flex items-center gap-2">
-                                    <div className="w-3 h-3 bg-red-600 rounded"></div>
-                                    Lore
-                                  </h3>
-                                  <div className="flex flex-wrap gap-1">
-                                    {post.tag_categories.lore.map((tag, tagIndex) => (
-                                      <span
-                                        key={tagIndex}
-                                        className="px-2 py-1 bg-red-700/80 text-red-300 text-xs rounded hover:bg-red-600 transition-colors cursor-pointer"
-                                        onClick={(e) => handleTagClick(e, post.id, tag)}
-                                      >
-                                        {tag}
-                                      </span>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-
-                              {/* Meta Section */}
-                              {post.tag_categories.meta && post.tag_categories.meta.length > 0 && (
-                                <div className="space-y-3">
+                                <div className="space-y-3 mb-6">
                                   <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
                                     <div className="w-3 h-3 bg-indigo-500 rounded-full shadow-sm"></div>
                                     <span>Meta ({post.tag_categories.meta.length})</span>
                                   </h3>
-                                  <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto scrollbar-thin scrollbar-thumb-indigo-600 scrollbar-track-gray-800">
+                                  <div className="flex flex-wrap gap-2">
                                     {post.tag_categories.meta.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-3 py-1.5 bg-indigo-600/90 text-indigo-50 text-xs font-medium rounded-md hover:bg-indigo-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-indigo-500/30"
+                                        className="px-2.5 py-1 bg-indigo-600/90 text-indigo-50 text-[11px] font-medium rounded-md hover:bg-indigo-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-indigo-500/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1643,16 +1620,16 @@ export default function SearchPage() {
 
                               {/* Lore Section */}
                               {post.tag_categories.lore && post.tag_categories.lore.length > 0 && (
-                                <div className="space-y-3">
+                                <div className="space-y-3 mb-6">
                                   <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
                                     <div className="w-3 h-3 bg-red-500 rounded-full shadow-sm"></div>
                                     <span>Lore ({post.tag_categories.lore.length})</span>
                                   </h3>
-                                  <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto scrollbar-thin scrollbar-thumb-red-600 scrollbar-track-gray-800">
+                                  <div className="flex flex-wrap gap-2">
                                     {post.tag_categories.lore.map((tag, tagIndex) => (
                                       <span
                                         key={tagIndex}
-                                        className="px-3 py-1.5 bg-red-600/90 text-red-50 text-xs font-medium rounded-md hover:bg-red-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-red-500/30"
+                                        className="px-2.5 py-1 bg-red-600/90 text-red-50 text-[11px] font-medium rounded-md hover:bg-red-600 hover:shadow-md transition-all duration-200 cursor-pointer border border-red-500/30"
                                         onClick={(e) => handleTagClick(e, post.id, tag)}
                                       >
                                         {tag}
@@ -1664,7 +1641,7 @@ export default function SearchPage() {
                             </div>
                           ) : (
                             /* Fallback for non-categorized tags (other APIs) */
-                            <div className="space-y-3">
+                            <div className="p-5">
                               <h3 className="text-white text-sm font-semibold mb-3 flex items-center gap-2 border-b border-gray-700 pb-2">
                                 <div className="w-3 h-3 bg-gray-500 rounded-full shadow-sm"></div>
                                 <span>All Tags ({post.tags?.length || 0})</span>
@@ -1684,7 +1661,7 @@ export default function SearchPage() {
                           )}
 
                           {/* Dismiss Button */}
-                          <div className="border-t border-gray-600 pt-4 mt-5">
+                          <div className="border-t border-gray-600 pt-4 mt-5 px-5 pb-5">
                             <button
                               onClick={() => setTagsMenuOpen(null)}
                               className="w-full py-2.5 text-gray-400 hover:text-white text-sm font-medium transition-colors hover:bg-gray-700/50 rounded-md"
@@ -2047,7 +2024,7 @@ export default function SearchPage() {
 
       {/* Artist Copy Toast Notification */}
       {showArtistCopyToast && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center pointer-events-none">
           {/* Blur background */}
           <div className="absolute inset-0 bg-black/20 backdrop-blur-sm"></div>
           
@@ -2066,7 +2043,7 @@ export default function SearchPage() {
       {/* Tag Context Menu */}
       {tagContextMenu && menuPosition && (
         <div 
-          className="fixed z-50 bg-black/90 backdrop-blur-md border border-gray-700 rounded-lg shadow-xl min-w-[160px] tag-context-menu"
+          className="fixed z-[70] bg-black/90 backdrop-blur-md border border-gray-700 rounded-lg shadow-xl min-w-[160px] tag-context-menu"
           style={{
             left: `${menuPosition.x}px`,
             top: `${menuPosition.y}px`,
