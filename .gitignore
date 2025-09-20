@@ -82,5 +82,15 @@ next-env.d.ts
 *.webp
 !mommy.png
 
-# SQL files
+# SQL files and database configs
 *.sql
+backend/data/
+backend/setup_*.sql
+backend/*mysql*.js
+backend/test-mysql-connection.js
+backend/check_database.js
+backend/src/controllers/*_mysql.ts
+backend/src/database/migrations/
+complete_*.sql
+codigosql.sql
+simple_bookmarks_table.sql

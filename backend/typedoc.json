@@ -1,0 +1,55 @@
+{
+  "entryPoints": [
+    "src/app.ts",
+    "src/routes/*.ts",
+    "src/services/*.ts",
+    "src/controllers/*.ts",
+    "src/database/*.ts",
+    "src/middleware/*.ts",
+    "src/config/*.ts"
+  ],
+  "out": "temp-docs",
+  "plugin": ["typedoc-plugin-markdown"],
+  "theme": "markdown",
+  "readme": "none",
+  "excludePrivate": true,
+  "excludeProtected": false,
+  "excludeInternal": false,
+  "exclude": [
+    "**/*+(test|spec).ts",
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/SimpleBookmarksController_mysql.ts"
+  ],
+  "categorizeByGroup": true,
+  "sort": ["source-order"],
+  "kindSortOrder": [
+    "Project",
+    "Module",
+    "Namespace",
+    "Enum",
+    "Class",
+    "Interface",
+    "TypeAlias",
+    "Constructor",
+    "Property",
+    "Variable",
+    "Function",
+    "Accessor",
+    "Method"
+  ],
+  "gitRevision": "main",
+  "hideGenerator": true,
+  "includeVersion": true,
+  "searchInComments": true,
+  "validation": {
+    "invalidLink": true,
+    "notExported": false
+  },
+  "treatWarningsAsErrors": false,
+  "skipErrorChecking": true,
+  "entryPointStrategy": "expand",
+  "navigationLinks": {
+    "GitHub": "https://github.com/user/MommysPlace"
+  }
+}
